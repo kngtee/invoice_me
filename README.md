@@ -58,6 +58,38 @@ The app and platform pools additionally refuse to open if the URL does not
 authenticate as the expected role (`assertConnectsAs`), because the expensive
 failure here is not a broken connection — it is a working one as the wrong role.
 
+## Running the app
+
+```bash
+npm run dev      # http://localhost:3000
+npm run build    # production build
+npm run start
+```
+
+| Route | What it demonstrates |
+|---|---|
+| `/` | Renders |
+| `/api/health` | Pool and app-role credentials work (`select 1`, no tenant table) |
+| `/api/tenants/{businessId}/customers` | session → membership → `withTenant()` → RLS |
+
+The tenant route takes the tenant id from the URL but never trusts it. It requires a
+Neon Auth bearer token, verified against `NEON_AUTH_JWKS_URL` in
+`src/auth/session.ts` — an unverified `sub` would just be a string the caller chose.
+It then checks membership *inside* the tenant transaction, so the membership check is
+itself under RLS: a non-member sees zero rows either way and cannot tell tenants apart
+by status code.
+
+| Request | Response |
+|---|---|
+| no token | `401` |
+| forged or expired token | `401` |
+| valid token, not a member | `403` |
+| valid token, member | that tenant's customers only |
+
+Not built yet: a sign-in page, and cookie-based sessions. `sessionFromRequest` reads
+the `Authorization` header only, because the cookie name and its encryption belong to
+the auth service and should be read from it rather than guessed.
+
 ## The tenancy contract
 
 Three files hold everything. They are the whole architecture:
@@ -198,9 +230,8 @@ Deliberate, and each has a defined next step:
   `.env.local` last (Neon owns that file) and never overrides a real environment
   variable. `process.loadEnvFile` was not usable here: it has no defined
   precedence between two files.
-- Neon Auth is provisioned and its URLs are exported by `src/auth/config.ts`, but
-  nothing consumes them yet — this repository has no HTTP layer. Wiring sessions
-  is the first task of the app, not of the schema.
+- Neon Auth is provisioned; `src/auth/config.ts` validates its URLs and
+  `src/auth/session.ts` verifies tokens against its JWKS. Sign-in is not built.
 - Tests run via `npm test`. On this machine the Git Bash `./node_modules/.bin/vitest`
   shim fails with a module-state error; `npm test` (and PowerShell) works. Not a
   project issue.

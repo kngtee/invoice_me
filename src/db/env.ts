@@ -35,9 +35,14 @@ export function loadEnvFile(): void {
 
   const merged = new Map<string, string>()
   for (const file of ['.env', '.env.local']) {
-    if (!existsSync(file)) continue
+    // turbopackIgnore: the bundler otherwise treats a runtime-scoped path as a
+    // signal to trace the entire project into the server output. These two files
+    // are read by node scripts at the project root, never at build time.
+    if (!existsSync(/* turbopackIgnore: true */ file)) continue
     try {
-      for (const [key, value] of parseEnv(readFileSync(file, 'utf8'))) merged.set(key, value)
+      for (const [key, value] of parseEnv(readFileSync(/* turbopackIgnore: true */ file, 'utf8'))) {
+        merged.set(key, value)
+      }
     } catch {
       // Unreadable file: fall through to the real environment.
     }
