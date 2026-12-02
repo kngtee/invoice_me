@@ -1,0 +1,34 @@
+{
+  "name": "invoice-me",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Multitenant invoice & expense tracker — database layer",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx scripts/db-migrate.ts",
+    "db:roles": "tsx scripts/db-roles.ts",
+    "db:rls": "tsx scripts/db-rls.ts print",
+    "db:rls:apply": "tsx scripts/db-rls.ts apply",
+    "db:check": "tsx scripts/db-check.ts",
+    "db:check:live": "tsx scripts/db-check.ts --db",
+    "db:prove": "tsx scripts/db-proof.ts",
+    "db:setup": "npm run db:roles && npm run db:migrate && npm run db:rls:apply"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.14",
+    "@neon/env": "^2.1.17",
+    "drizzle-orm": "^0.45.4",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.0",
+    "drizzle-kit": "^0.31.11",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.0",
+    "vitest": "^4.1.12"
+  }
+}

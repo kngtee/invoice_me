@@ -1,0 +1,23 @@
+# Local Postgres for development. The RLS setup only works end-to-end with a
+# real server, because policies and roles are engine-level.
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: invoice_me_pg
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: invoice_me
+      # Seed usernames stay distinct from the roles `npm run db:roles` creates;
+      # roles are created NOLOGIN-safe inside the cluster, so no conflict.
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d invoice_me']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
