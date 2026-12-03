@@ -195,6 +195,34 @@ Tailwind's colour utilities in an `@theme inline` block, so components say
 `bg-primary` and never a hex value; dark mode follows the OS rather than a `.dark`
 class, because there is no theme toggle yet.
 
+### How shadcn is actually installed here
+
+The CLI changed under us. The components were first scaffolded by hand from the
+registry because the CLI version in use exited without writing anything; they have
+since been re-installed from the registry with the current CLI, and that is now the
+only supported route:
+
+```bash
+npx shadcn@latest add <component> --overwrite -y   # refresh a component
+npx shadcn@latest add <component> --dry-run        # preview what it will write
+```
+
+Two consequences of the current (v3) CLI that matter when reading `src/components/ui`:
+
+- **`cn` is an npm package now.** Components import `{ cn } from "cn"` — a compiled
+  drop-in for `clsx` + `tailwind-merge` — not `@/lib/utils`. The local helper was
+  deleted along with those two dependencies, so there is one implementation, not two.
+- **Radix is one package.** Components import from `radix-ui` (`Slot.Root`,
+  `Label.Root`), not `@radix-ui/react-*`.
+
+`npx shadcn@latest init` is the project-level command, and it is *not* what this repo
+runs day to day: in an existing project it prompts to overwrite `components.json`,
+re-install the UI components and pick a **preset** (Nova, Vega, Maia, …), each of which
+is a complete visual identity — fonts, colours, radii. That is a design decision, not
+an install step, so the preset was declined and the tokens in `globals.css` stand.
+If it is ever wanted: `npx shadcn@latest init -t next -b radix -y -f --reinstall`, then
+pick a preset at the prompt.
+
 TanStack Query is wired at the root in `providers.tsx` and used where it earns its
 place — sign-in and sign-out as `useMutation`, and the account card's `useSession`
 seeded with `initialData` from the server render, so the client does not refetch what
