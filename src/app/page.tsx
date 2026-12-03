@@ -1,7 +1,8 @@
 import Link from 'next/link'
 import { headers } from 'next/headers'
 import { sessionFromHeaders } from '@/auth/session'
-import SignOutButton from './sign-out-button'
+import AccountCard from './account-card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,45 +14,55 @@ const endpoints = [
 
 export default async function Home() {
   // Read on the server: the session cookie is HttpOnly, so the client could not
-  // read it even if it wanted to.
+  // read it even if it wanted to. The result seeds the client cache below.
   const session = await sessionFromHeaders(await headers())
 
   return (
-    <main>
-      <h1>Invoice Tracker</h1>
-      <p>
-        Multitenant invoice and expense tracking. Sign-in is wired to Neon Auth; tenant routes run
-        under row-level security.
-      </p>
+    <div className="flex flex-col gap-8">
+      <div className="flex flex-col gap-2">
+        <h1 className="text-2xl font-semibold tracking-tight">Invoice Tracker</h1>
+        <p className="max-w-prose text-sm text-muted-foreground">
+          Multitenant invoice and expense tracking. Sign-in is wired to Neon Auth; tenant routes
+          run under row-level security.
+        </p>
+      </div>
 
       {session ? (
-        <section>
-          <p>
-            Signed in as <strong>{session.email ?? session.userId}</strong>
-            <br />
-            <code>{session.userId}</code>
-          </p>
-          <SignOutButton />
-        </section>
+        <AccountCard
+          initialSession={{
+            userId: session.userId,
+            email: session.email,
+            expiresAt: session.expiresAt?.toISOString() ?? null,
+          }}
+        />
       ) : (
-        <p>
-          Not signed in. <Link href="/sign-in">Sign in</Link> to get a session cookie.
+        <p className="text-sm text-muted-foreground">
+          Not signed in.{' '}
+          <Link href="/sign-in" className="font-medium text-primary underline-offset-4 hover:underline">
+            Sign in
+          </Link>{' '}
+          to get a session cookie.
         </p>
       )}
 
-      <ul>
-        {endpoints.map(({ path, note }) => (
-          <li key={path}>
-            <code>{path}</code>
-            <span>{note}</span>
-          </li>
-        ))}
-      </ul>
-
-      <p style={{ marginTop: '1.5rem' }}>
-        Tenant routes accept the session cookie or a Neon Auth bearer token. The cookie is the
-        browser path; the bearer token is for scripts and API clients.
-      </p>
-    </main>
+      <Card>
+        <CardHeader>
+          <CardTitle>Routes</CardTitle>
+          <CardDescription>
+            Tenant routes accept the session cookie or a Neon Auth bearer token.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <ul className="divide-y text-sm">
+            {endpoints.map(({ path, note }) => (
+              <li key={path} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{path}</code>
+                <span className="text-muted-foreground">{note}</span>
+              </li>
+            ))}
+          </ul>
+        </CardContent>
+      </Card>
+    </div>
   )
 }

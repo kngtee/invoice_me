@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { sessionFromHeaders } from '@/auth/session'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import SignInForm from './sign-in-form'
 
 export const metadata: Metadata = {
@@ -11,8 +12,8 @@ export const metadata: Metadata = {
 /**
  * Sign-in page.
  *
- * Server-rendered so an already-signed-in visitor is redirected before the form
- * is ever drawn, and so nothing here needs the session cookie in client JS — the
+ * Server-rendered so an already-signed-in visitor is redirected before the form is
+ * ever drawn, and so nothing here needs the session cookie in client JS — the
  * cookie is HttpOnly and stays that way.
  */
 
@@ -23,11 +24,18 @@ export default async function SignInPage() {
   if (session) redirect('/')
 
   return (
-    <main>
-      <h1>Sign in</h1>
-      <p>Accounts are managed by the auth service; this page only exchanges credentials for a session.</p>
-
-      <SignInForm />
-    </main>
+    <div className="mx-auto flex w-full max-w-sm flex-col gap-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>Sign in</CardTitle>
+          <CardDescription>
+            Accounts live at the auth service; this form only exchanges credentials for a session.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <SignInForm />
+        </CardContent>
+      </Card>
+    </div>
   )
 }

@@ -152,6 +152,50 @@ One limit worth knowing: managed Neon Auth has **no `delete-user` endpoint** (it
 `404`), so the test account itself survives the run. The script prints the address;
 remove it in the Neon console → Auth → Users. Everything in Postgres is cleaned up.
 
+### Provisioning the `users` row
+
+The auth service owns identity; this app's `users` table is the local mirror that
+memberships and invitations point at, because a foreign key cannot reference another
+service. So the row is created on first sign-in (`ensureUserRow`, called from the
+sign-in route once the service has verified the password).
+
+- **Signed in, not signed up.** Anything that yields a verified session provisions, so
+  a user created in the Neon console is treated the same as one who registered here.
+- **Upsert, not insert.** Signing in again refreshes the local name and email from the
+  service rather than duplicating the row, and concurrent sign-ins race harmlessly.
+- **Before the cookie.** If the row cannot be written, no cookie is issued and the
+  session just created is revoked — a cookie from this route always belongs to a user
+  this app can resolve.
+- **`password_hash` stays null.** This app never verifies a password. If it ever does,
+  that is the moment to revisit who owns the table.
+- **An email already owned by a different local row fails closed** rather than being
+  adopted: two identities sharing an address means one account's tenants would be
+  handed to another.
+
+## Frontend
+
+Three libraries, by request, and what each is for:
+
+| Library | Where | What it decides |
+|---|---|---|
+| [Tailwind](https://tailwindcss.com) v4 | `src/app/globals.css`, utility classes | all styling; there is no `tailwind.config.js` in v4 |
+| [shadcn/ui](https://ui.shadcn.com) | `src/components/ui/*` | the components themselves, as source you own |
+| [TanStack Query](https://tanstack.com/query) | `src/app/providers.tsx`, `src/hooks/use-auth.ts` | client-side server state and mutations |
+
+`components.json` is committed, so `npx shadcn@latest add <component>` writes into
+`src/components/ui` with the same aliases. The two style decisions worth stating:
+design tokens live in `globals.css` (`--primary`, `--muted`, …) and are mapped into
+Tailwind's colour utilities in an `@theme inline` block, so components say
+`bg-primary` and never a hex value; dark mode follows the OS rather than a `.dark`
+class, because there is no theme toggle yet.
+
+TanStack Query is wired at the root in `providers.tsx` and used where it earns its
+place — sign-in and sign-out as `useMutation`, and the account card's `useSession`
+seeded with `initialData` from the server render, so the client does not refetch what
+the page already knew. Server components still read the session directly; the cookie
+is HttpOnly and never reaches client JS.
+
+
 
 ## The tenancy contract
 
@@ -272,11 +316,10 @@ table carrying `business_id` that nothing knows about.
 Deliberate, and each has a defined next step:
 
 - **`users` is readable by the app role.** Auth tables are global by design, but a
-  missing filter could list every user. Fix: give Better Auth its own role (or a
-  `SECURITY DEFINER` lookup) and put a `id = current_setting('app.user_id')` policy on
-  `users`. Now that sign-in exists, the remaining obstacle is that `users` is written
-  by the application, not by the auth service — decide which one owns the row before
-  adding the policy.
+  missing filter could list every user. The row is now written by this app (see
+  *Provisioning the `users` row*), so the table is ours to protect. Fix: an
+  `id = current_setting('app.user_id', true)::uuid` policy — which needs `app.user_id`
+  set alongside `app.business_id`, the same setting the tenant switcher needs.
 - **No sign-up, password reset, or email verification UI.** Sign-in only. Accounts are
   created by the auth service (`POST /sign-up/email`) or in the Neon console; on a
   development branch sign-up is open, which is how `auth:e2e` gets an account.
