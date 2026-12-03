@@ -1,5 +1,5 @@
-import { getAppDb } from '../db/client'
 import { users } from '../db/schema'
+import { withUser } from '../db/tenant/client'
 
 /**
  * Just-in-time provisioning of the `users` row.
@@ -16,10 +16,13 @@ import { users } from '../db/schema'
  *   provisions, so a user created in the Neon console — or by an invitation flow
  *   that never calls our sign-up — is treated the same as one who registered here.
  *
- * - **The app role, without a tenant context.** `users` is global and carries no
- *   policy; auth is the one place allowed to touch it outside `withTenant`. It must
- *   never run as the platform role: this write belongs to the user's own session,
- *   not to a cross-tenant administrative path.
+ * - **The app role, in the user's own context.** `users` is protected by a
+ *   `user_self` policy keyed on `app.user_id`, so provisioning runs inside
+ *   `withUser(identity.userId)`: the row being written is the id in the setting,
+ *   which is exactly what WITH CHECK allows. A transaction with no user context
+ *   cannot touch this table at all — the row would be unverifiable, not merely
+ *   unauthorized. It must never run as the platform role either: creating your own
+ *   mirror row belongs to your session, not to a cross-tenant administrative path.
  *
  * `users.password_hash` stays null on purpose. This app never verifies a password;
  * if it ever does, that is the moment to revisit who owns this table.
@@ -75,26 +78,28 @@ export async function ensureUserRow(identity: AuthIdentity): Promise<string> {
   const name = identity.name?.trim() || localPart || 'User'
 
   try {
-    const [row] = await getAppDb()
-      .insert(users)
-      .values({
-        id: identity.userId,
-        email,
-        name,
-        emailVerifiedAt: identity.emailVerified ? new Date() : null,
-      })
-      .onConflictDoUpdate({
-        target: users.id,
-        set: {
+    const [row] = await withUser(identity.userId, (tx) =>
+      tx
+        .insert(users)
+        .values({
+          id: identity.userId,
           email,
           name,
-          updatedAt: new Date(),
-          // Only ever set, never cleared: losing the verified timestamp because a
-          // later response omitted the flag would revoke a fact we already knew.
-          ...(identity.emailVerified ? { emailVerifiedAt: new Date() } : {}),
-        },
-      })
-      .returning({ id: users.id })
+          emailVerifiedAt: identity.emailVerified ? new Date() : null,
+        })
+        .onConflictDoUpdate({
+          target: users.id,
+          set: {
+            email,
+            name,
+            updatedAt: new Date(),
+            // Only ever set, never cleared: losing the verified timestamp because a
+            // later response omitted the flag would revoke a fact we already knew.
+            ...(identity.emailVerified ? { emailVerifiedAt: new Date() } : {}),
+          },
+        })
+        .returning({ id: users.id }),
+    )
 
     if (!row) throw new UserProvisionError('Upsert returned no row.')
     return row.id

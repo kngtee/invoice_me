@@ -3,11 +3,20 @@ import { eq, inArray } from 'drizzle-orm'
 import { closeDbPools, getAppDb, getPlatformDb } from '../src/db/client'
 import { connectionString, redactUrl } from '../src/db/config'
 import { loadEnvFile } from '../src/db/env'
-import { businesses, customers, invoices, paymentIntents } from '../src/db/schema'
+import {
+  businesses,
+  customers,
+  invoices,
+  paymentIntents,
+  platformAdmins,
+  users,
+  webhookEvents,
+} from '../src/db/schema'
 import {
   resolveBusinessIdByPaymentReference,
   withPlatform,
   withTenant,
+  withUser,
 } from '../src/db/tenant/client'
 
 /**
@@ -65,6 +74,7 @@ console.log(`  host          : ${new URL(redactUrl(connectionString('app'))).hos
 const suffix = randomUUID().replace(/-/g, '').slice(0, 10)
 let tenantA: string | null = null
 let tenantB: string | null = null
+const createdUsers: string[] = []
 
 try {
   // 1. Provisioning runs through the platform role: the app role cannot INSERT
@@ -205,8 +215,121 @@ try {
   expectEqual('reference for tenant B resolves to tenant B', resolvedB, tenantB)
   const unknown = await resolveBusinessIdByPaymentReference(`ref-missing-${suffix}`)
   expectEqual('unknown reference resolves to nothing', unknown, null)
+
+  // 9. Identity rows. These are global — no business_id to test — so the policy
+  //    is keyed on the acting person instead. Same leak, one level up: without
+  //    it the app role reads every user and every platform admin.
+  console.log('\n  identity rows (users, platform_admins)')
+  const userA = randomUUID()
+  const userB = randomUUID()
+  await withPlatform((tx) =>
+    tx.insert(users).values([
+      { id: userA, email: `proof-a-${suffix}@example.test`, name: 'Proof User A' },
+      { id: userB, email: `proof-b-${suffix}@example.test`, name: 'Proof User B' },
+    ]),
+  )
+  createdUsers.push(userA, userB)
+
+  const ownRow = await withUser(userA, (tx) => tx.select().from(users))
+  expectEqual('a signed-in user sees exactly one users row', ownRow.length, 1)
+  expectEqual('…and it is their own', ownRow[0]?.id, userA)
+
+  const otherRow = await withUser(userA, (tx) =>
+    tx.select().from(users).where(eq(users.id, userB)),
+  )
+  expectEqual("asking for another person's users row by id", otherRow.length, 0)
+
+  // The same query inside a tenant context sees the caller's own row and no one
+  // else's — tenant membership does not widen identity access.
+  const inTenant = await withTenant(tenantA, (tx) => tx.select().from(users), { userId: userA })
+  expectEqual('a tenant context set alongside app.user_id sees only that user', inTenant.length, 1)
+
+  // Writing somebody else's row is refused by WITH CHECK, not merely filtered.
+  let identityWriteError = ''
+  try {
+    await withUser(userA, (tx) =>
+      tx.insert(users).values({ id: userB, email: `x-${suffix}@example.test`, name: 'Impostor' }),
+    )
+  } catch (error) {
+    identityWriteError = errorText(error)
+  }
+  if (/row-level security|violates row level/i.test(identityWriteError)) {
+    ok('inserting a users row that is not the acting user was refused by WITH CHECK')
+  } else if (identityWriteError) {
+    fail(`cross-user insert failed for the wrong reason: ${identityWriteError}`)
+  } else {
+    fail('inserting another person’s users row was ALLOWED')
+  }
+
+  const updatedOthers = await withUser(userA, (tx) =>
+    tx
+      .update(users)
+      .set({ name: 'Renamed by someone else' })
+      .where(eq(users.id, userB))
+      .returning({ id: users.id }),
+  )
+  expectEqual("updating another person's row", updatedOthers.length, 0)
+  const updatedOwn = await withUser(userA, (tx) =>
+    tx
+      .update(users)
+      .set({ name: 'Proof User A (renamed)' })
+      .where(eq(users.id, userA))
+      .returning({ id: users.id }),
+  )
+  expectEqual('updating your own row', updatedOwn.length, 1)
+
+  // platform_admins is keyed on user_id, not on its own primary key: the policy
+  // has to hold for a table shaped differently from `users`.
+  await withPlatform((tx) =>
+    tx.insert(platformAdmins).values({ userId: userA, role: 'support' }),
+  )
+  const adminSeenByA = await withUser(userA, (tx) => tx.select().from(platformAdmins))
+  expectEqual('a platform admin can read their own admin row', adminSeenByA.length, 1)
+  const adminSeenByB = await withUser(userB, (tx) => tx.select().from(platformAdmins))
+  expectEqual("a non-admin sees no admin rows at all", adminSeenByB.length, 0)
+
+  // No user context at all must raise, never return rows.
+  let noUserError = ''
+  try {
+    await app.select().from(users)
+  } catch (error) {
+    noUserError = errorText(error)
+  }
+  if (/invalid input syntax for type uuid|unrecognized configuration parameter/i.test(noUserError)) {
+    ok('a users query with no user context fails loudly instead of returning rows')
+  } else if (noUserError) {
+    fail(`a users query with no user context failed for the wrong reason: ${noUserError}`)
+  } else {
+    fail('a users query with no user context returned rows')
+  }
+
+  // 10. The global tables have no predicate, so the app role holds no privilege.
+  console.log('\n  global tables')
+  let globalReadError = ''
+  try {
+    await withUser(userA, (tx) => tx.select().from(webhookEvents))
+  } catch (error) {
+    globalReadError = errorText(error)
+  }
+  if (/permission denied/i.test(globalReadError)) {
+    ok('the app role is denied on webhook_events (privilege, not policy)')
+  } else if (globalReadError) {
+    fail(`webhook_events failed for the wrong reason: ${globalReadError}`)
+  } else {
+    fail('the app role could read webhook_events')
+  }
 } finally {
-  // 9. Clean up. The purge is cross-tenant, so it uses the platform role.
+  // 11. Clean up. The purge is cross-tenant, so it uses the platform role.
+  if (createdUsers.length > 0) {
+    try {
+      await withPlatform((tx) => tx.delete(users).where(inArray(users.id, createdUsers)))
+      console.log('\n  cleanup')
+      ok('proof users deleted (cascades remove their platform_admin rows)')
+    } catch (error) {
+      fail(`user cleanup failed: ${(error as Error).message}`)
+    }
+  }
+
   if (tenantA && tenantB) {
     try {
       await withPlatform((tx) =>

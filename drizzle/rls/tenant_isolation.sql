@@ -2,7 +2,8 @@
 -- Tenant isolation policies
 --
 -- GENERATED FILE. Do not edit by hand.
---   source : src/db/tenant/tables.ts (TENANT_TABLES)
+--   source : src/db/tenant/tables.ts
+--            (TENANT_TABLES, TENANT_ROOT_TABLES, IDENTITY_TABLES, GLOBAL_TABLES)
 --   builder: src/db/tenant/rls.ts
 --   command: npm run db:rls          (regenerate)
 --            npm run db:rls:apply    (apply with the owner role)
@@ -21,6 +22,14 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "public" TO "invoic
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "public" TO "invoice_platform";
 ALTER DEFAULT PRIVILEGES IN SCHEMA "public"
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "invoice_app", "invoice_platform";
+
+-- Deliberately global, therefore unreadable to the app role.
+-- Revoking here is not belt-and-braces: RLS cannot protect a table that has
+-- no tenant and no acting user to key on, so privilege denial is the control.
+REVOKE ALL ON "admin_access_log" FROM "invoice_app";
+REVOKE ALL ON "admin_access_log" FROM PUBLIC;
+REVOKE ALL ON "webhook_events" FROM "invoice_app";
+REVOKE ALL ON "webhook_events" FROM PUBLIC;
 
 -- 2. Row-level security -----------------------------------------------------
 -- FORCE matters: without it the table owner bypasses every policy, and the
@@ -202,11 +211,39 @@ CREATE POLICY tenant_self ON "businesses"
   USING ("id" = current_setting('app.business_id')::uuid)
   WITH CHECK ("id" = current_setting('app.business_id')::uuid);
 
--- 3. Sanity ----------------------------------------------------------------
+-- Identity: a signed-in person may see exactly their own row ---------------
+-- No business_id to test, so these are scoped by app.user_id instead.
+-- Provisioning inserts the row inside withUser(id), which is why "insert my
+-- own row" satisfies WITH CHECK while "insert somebody else" cannot.
+
+-- users
+ALTER TABLE "users" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "users" FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS user_self ON "users";
+CREATE POLICY user_self ON "users"
+  AS PERMISSIVE
+  FOR ALL
+  TO "invoice_app"
+  USING ("id" = current_setting('app.user_id')::uuid)
+  WITH CHECK ("id" = current_setting('app.user_id')::uuid);
+
+-- platform_admins
+ALTER TABLE "platform_admins" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "platform_admins" FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS user_self ON "platform_admins";
+CREATE POLICY user_self ON "platform_admins"
+  AS PERMISSIVE
+  FOR ALL
+  TO "invoice_app"
+  USING ("user_id" = current_setting('app.user_id')::uuid)
+  WITH CHECK ("user_id" = current_setting('app.user_id')::uuid);
+
+-- 4. Sanity ----------------------------------------------------------------
 -- Verify after applying:
 --   npm run db:check:live
 --
 -- That check asserts, for every registry table, relrowsecurity = true,
--- relforcerowsecurity = true and one tenant_isolation policy; and that the
--- app role is neither superuser nor BYPASSRLS. Either of those would make
--- every policy above decorative.
+-- relforcerowsecurity = true and exactly one policy (tenant_isolation,
+-- tenant_self or user_self as appropriate); that the app role holds no
+-- privilege on the GLOBAL_TABLES; and that the app role is neither superuser
+-- nor BYPASSRLS. Either of those would make every policy above decorative.

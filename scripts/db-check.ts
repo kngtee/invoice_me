@@ -5,7 +5,9 @@ import { connectionString, roleNames } from '../src/db/config'
 import { loadEnvFile } from '../src/db/env'
 import * as schema from '../src/db/schema'
 import {
-  NON_TENANT_BUSINESS_SCOPED,
+  GLOBAL_TABLES,
+  IDENTITY_TABLES,
+  IDENTITY_TABLE_NAMES,
   TENANT_ROOT_TABLES,
   TENANT_TABLES,
   TENANT_TABLE_NAMES,
@@ -67,7 +69,7 @@ for (const [name, table] of exportedTables) {
   const columns = getTableColumns(table) as Record<string, unknown>
   const hasBusinessId = 'businessId' in columns
   const registered = TENANT_TABLE_NAMES.has(name)
-  const allowed = name in NON_TENANT_BUSINESS_SCOPED
+  const allowed = name in GLOBAL_TABLES
 
   if (hasBusinessId && !registered && !allowed) unregistered.push(name)
   if (!hasBusinessId && registered) bad(`registry table "${name}" has no businessId column`)
@@ -79,6 +81,53 @@ if (unregistered.length > 0) {
   bad(`tables carry business_id but are not in TENANT_TABLES: ${unregistered.join(', ')}`)
 } else {
   ok('every table carrying business_id is registered or explicitly allowlisted')
+}
+
+lines.push('static: every table classified')
+
+// The check that would have caught `users`. A table readable by the app role
+// with no entry in any registry has no policy and no reason to be trusted, so it
+// is a failure — not a note. This is the rule, not a list of exceptions.
+const rootNames = new Set(TENANT_ROOT_TABLES.map((t) => t.name))
+const unclassified: string[] = []
+for (const name of exportedTables.keys()) {
+  if (
+    TENANT_TABLE_NAMES.has(name) ||
+    rootNames.has(name) ||
+    IDENTITY_TABLE_NAMES.has(name) ||
+    name in GLOBAL_TABLES
+  ) {
+    continue
+  }
+  unclassified.push(name)
+}
+
+if (unclassified.length > 0) {
+  bad(
+    `no policy and no registry entry: ${unclassified.join(', ')} — ` +
+      `add to TENANT_TABLES, TENANT_ROOT_TABLES, IDENTITY_TABLES or GLOBAL_TABLES`,
+  )
+} else {
+  ok(`${exportedTables.size} tables, each tenant-, root-, identity- or global-scoped`)
+}
+
+for (const { name, selfColumn } of IDENTITY_TABLES) {
+  const table = exportedTables.get(name)
+  if (!table) {
+    bad(`identity table "${name}" is not exported from src/db/schema`)
+    continue
+  }
+  const columns = getTableColumns(table) as Record<string, unknown>
+  const columnNames = new Set(Object.values(columns).map((c) => (c as { name?: string }).name))
+  const hasBusinessId = 'businessId' in columns
+
+  if (!columnNames.has(selfColumn.name)) {
+    bad(`identity table "${name}" has no "${selfColumn.name}" column to key the policy on`)
+  } else if (hasBusinessId) {
+    bad(`identity table "${name}" carries business_id; it belongs in TENANT_TABLES`)
+  } else {
+    ok(`${name}: self-scoped on "${selfColumn.name}"`)
+  }
 }
 
 // ---------------------------------------------------------------- live ------
@@ -160,6 +209,43 @@ if (!live) {
       else ok(`${name}: enabled, forced, self-only policy`)
     }
 
+    // Identity rows: no business_id, so they are keyed on app.user_id instead.
+    for (const { name, selfColumn } of IDENTITY_TABLES) {
+      const row = byTable.get(name)
+      if (!row) {
+        bad(`${name}: table does not exist — run npm run db:migrate`)
+        continue
+      }
+      const policies = policyRows.filter((p) => p.tablename === name)
+      const self = policies.find((p) => p.policyname === 'user_self')
+
+      if (!row.relrowsecurity) bad(`${name}: RLS not enabled (every person's row is readable)`)
+      else if (!row.relforcerowsecurity) bad(`${name}: RLS not FORCEd`)
+      else if (!self) bad(`${name}: no user_self policy (every person's row is readable)`)
+      else if (policies.length !== 1) bad(`${name}: expected 1 policy, found ${policies.length}`)
+      else if (!self.qual?.includes(selfColumn.name)) bad(`${name}: user_self does not test "${selfColumn.name}"`)
+      else if (!self.qual.includes('current_setting')) bad(`${name}: user_self does not read the user setting`)
+      else if (!self.with_check?.includes('current_setting')) bad(`${name}: user_self has no WITH CHECK on the user setting`)
+      else ok(`${name}: enabled, forced, self-only policy on "${selfColumn.name}"`)
+    }
+
+    // Global tables: revoked from the app role, which is the whole control.
+    if (Object.keys(GLOBAL_TABLES).length > 0) {
+      const globalNames = Object.keys(GLOBAL_TABLES).sort()
+      const privs = (
+        await client.query<{ relname: string; allowed: boolean }>(
+          `select t as relname,
+                  has_table_privilege($1, format('public.%I', t), 'SELECT,INSERT,UPDATE,DELETE') as allowed
+             from unnest($2::text[]) as t`,
+          [names.app, globalNames],
+        )
+      ).rows
+      for (const { relname, allowed } of privs) {
+        if (allowed) bad(`${relname}: app role still holds privileges; it is global and unprotected`)
+        else ok(`${relname}: app role has no privilege (platform role only)`)
+      }
+    }
+
     // A table with business_id that is neither registered nor allowlisted is a
     // leak waiting for its first query.
     const businessScoped = (
@@ -170,12 +256,28 @@ if (!live) {
     ).rows.map((r) => r.table_name)
 
     const unknown = businessScoped.filter(
-      (t) => !TENANT_TABLE_NAMES.has(t) && !(t in NON_TENANT_BUSINESS_SCOPED),
+      (t) => !TENANT_TABLE_NAMES.has(t) && !(t in GLOBAL_TABLES),
     )
     if (unknown.length > 0) {
       bad(`live tables carry business_id but are unregistered: ${unknown.join(', ')}`)
     } else {
       ok('no unregistered table carries business_id')
+    }
+
+    // The live twin of the static classification check: a table that exists in
+    // the database but in no registry is unprotected right now, whatever the
+    // code says. This catches a migration applied before its registry entry.
+    const liveUnclassified = [...byTable.keys()].filter(
+      (t) =>
+        !TENANT_TABLE_NAMES.has(t) &&
+        !rootNames.has(t) &&
+        !IDENTITY_TABLE_NAMES.has(t) &&
+        !(t in GLOBAL_TABLES),
+    )
+    if (liveUnclassified.length > 0) {
+      bad(`live tables in no registry: ${liveUnclassified.join(', ')}`)
+    } else {
+      ok('every live table is in a registry')
     }
 
     // The roles decide whether any of the above means anything.

@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { getAppDb, getPlatformDb, type AppDatabase } from '../client'
-import { tenantSetting } from '../config'
+import { tenantSetting, userSetting } from '../config'
 
 /**
  * Tenant-scoped database access.
@@ -39,6 +39,31 @@ export function assertTenantId(value: unknown): string {
 export type TenantTx = Parameters<Parameters<AppDatabase['transaction']>[0]>[0]
 
 /**
+ * Rejects anything that is not a uuid, before it reaches the database.
+ *
+ * Same contract as assertTenantId: a malformed id becomes a clear error rather
+ * than a Postgres cast failure. It is not an authorization check — the policy is.
+ */
+export function assertUserId(value: unknown): string {
+  if (typeof value !== 'string' || !UUID_RE.test(value)) {
+    throw new TenantContextError(`Invalid user id: ${JSON.stringify(value)}`)
+  }
+  return value
+}
+
+export interface TenantScopeOptions {
+  /**
+   * The signed-in user acting inside this tenant.
+   *
+   * Optional, but set it whenever you have it: without it, any statement in the
+   * transaction that touches an identity table (users, platform_admins) fails,
+   * because app.user_id is unset. Failing loudly is deliberate — the alternative
+   * is a policy that quietly returns nothing.
+   */
+  userId?: string
+}
+
+/**
  * Runs `fn` inside a transaction whose tenant context is set. RLS then limits
  * every statement to that tenant — a forgotten WHERE clause returns nothing
  * rather than another merchant's data.
@@ -49,16 +74,54 @@ export type TenantTx = Parameters<Parameters<AppDatabase['transaction']>[0]>[0]
 export async function withTenant<T>(
   businessId: string,
   fn: (tx: TenantTx) => Promise<T>,
+  options: TenantScopeOptions = {},
 ): Promise<T> {
   const tenantId = assertTenantId(businessId)
+  const userId = options.userId === undefined ? null : assertUserId(options.userId)
   const db = getAppDb()
 
   return db.transaction(async (tx) => {
-    // Parameterised: the setting name and the uuid are both bound, so neither
-    // can smuggle SQL in.
-    await tx.execute(sql`select set_config(${tenantSetting()}, ${tenantId}, true)`)
+    // Parameterised: the setting names and the uuids are all bound, so neither
+    // can smuggle SQL in. One statement, so the two settings can never be set
+    // separately and leave a half-scoped transaction behind.
+    if (userId) {
+      await tx.execute(
+        sql`select set_config(${tenantSetting()}, ${tenantId}, true), set_config(${userSetting()}, ${userId}, true)`,
+      )
+    } else {
+      await tx.execute(sql`select set_config(${tenantSetting()}, ${tenantId}, true)`)
+    }
     return fn(tx as TenantTx)
   })
+}
+
+/**
+ * Runs `fn` in the acting user's own context, with no tenant.
+ *
+ * For identity rows only: `users` and `platform_admins` are global, so their
+ * policy compares the row's owner column to `app.user_id` rather than to a
+ * business id. This is the context sign-in provisioning runs in — the row being
+ * written IS the setting, so WITH CHECK passes for "insert my own row" and for
+ * nothing else.
+ *
+ * This is not a weaker `withTenant`: it grants no access to any tenant data, and
+ * a statement here that touches a tenant table fails for want of app.business_id.
+ * Anything that reads tenant data belongs in `withTenant`.
+ */
+export async function withUser<T>(userId: string, fn: (tx: TenantTx) => Promise<T>): Promise<T> {
+  const id = assertUserId(userId)
+  return getAppDb().transaction(async (tx) => {
+    await tx.execute(sql`select set_config(${userSetting()}, ${id}, true)`)
+    return fn(tx as TenantTx)
+  })
+}
+
+/** The user currently in scope, or null outside a user-scoped transaction. */
+export async function currentUserId(tx: TenantTx): Promise<string | null> {
+  const result = (await tx.execute(
+    sql`select current_setting(${userSetting()}, true) as id`,
+  )) as unknown as { rows: Array<{ id: string | null }> }
+  return result.rows[0]?.id ?? null
 }
 
 /**

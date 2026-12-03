@@ -6,6 +6,19 @@ export function tenantSetting(): string {
   return process.env.TENANT_SETTING ?? 'app.business_id'
 }
 
+/**
+ * Name of the transaction-local GUC that carries the *acting user* id for RLS.
+ *
+ * Two settings, two questions. `app.business_id` answers "which tenant am I
+ * operating on"; `app.user_id` answers "on whose behalf". Global identity rows
+ * (`users`, `platform_admins`) have no tenant to key on, so they are scoped to
+ * the second question — a signed-in user sees their own row and nothing else.
+ */
+export function userSetting(): string {
+  loadEnvFile()
+  return process.env.USER_SETTING ?? 'app.user_id'
+}
+
 export interface RoleNames {
   owner: string
   app: string

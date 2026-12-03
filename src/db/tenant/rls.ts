@@ -1,5 +1,10 @@
 import { getTableColumns } from 'drizzle-orm'
-import { TENANT_ROOT_TABLES, TENANT_TABLES } from './tables'
+import {
+  GLOBAL_TABLE_NAMES,
+  IDENTITY_TABLES,
+  TENANT_ROOT_TABLES,
+  TENANT_TABLES,
+} from './tables'
 
 /**
  * RLS SQL generation.
@@ -35,6 +40,8 @@ export interface TenantRlsConfig {
   platformRole: string
   /** Transaction-local GUC holding the tenant uuid. */
   setting: string
+  /** Transaction-local GUC holding the acting user uuid. Defaults to app.user_id. */
+  userSetting?: string
   /** Postgres schema. */
   schema?: string
   /** Roles the policies apply to. Defaults to [appRole]. */
@@ -56,10 +63,16 @@ export function buildTenantRlsSql(input: TenantRlsConfig): string {
     throw new Error(`Refusing to use unsafe setting name "${input.setting}".`)
   }
 
+  const userSetting = input.userSetting ?? 'app.user_id'
+  if (!SETTING_RE.test(userSetting)) {
+    throw new Error(`Refusing to use unsafe user setting name "${userSetting}".`)
+  }
+
   const config: Required<TenantRlsConfig> = {
     appRole: input.appRole,
     platformRole: input.platformRole,
     setting: input.setting,
+    userSetting,
     schema: input.schema ?? 'public',
     tenantRoles: input.tenantRoles ?? [],
   }
@@ -68,6 +81,7 @@ export function buildTenantRlsSql(input: TenantRlsConfig): string {
   const appRole = quoteIdent(config.appRole)
   const platformRole = quoteIdent(config.platformRole)
   const settingLiteral = quoteLiteral(config.setting)
+  const userSettingLiteral = quoteLiteral(config.userSetting)
   const roles = policyRoles(config).map(quoteIdent).join(', ')
   const predicate = `business_id = current_setting(${settingLiteral})::uuid`
 
@@ -78,7 +92,8 @@ export function buildTenantRlsSql(input: TenantRlsConfig): string {
     '-- Tenant isolation policies',
     '--',
     '-- GENERATED FILE. Do not edit by hand.',
-    '--   source : src/db/tenant/tables.ts (TENANT_TABLES)',
+    '--   source : src/db/tenant/tables.ts',
+    '--            (TENANT_TABLES, TENANT_ROOT_TABLES, IDENTITY_TABLES, GLOBAL_TABLES)',
     '--   builder: src/db/tenant/rls.ts',
     '--   command: npm run db:rls          (regenerate)',
     '--            npm run db:rls:apply    (apply with the owner role)',
@@ -98,6 +113,26 @@ export function buildTenantRlsSql(input: TenantRlsConfig): string {
     `ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema}`,
     `  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${appRole}, ${platformRole};`,
     '',
+  )
+
+  // Global tables get the opposite of a grant: see GLOBAL_TABLES. There is no
+  // predicate that would be correct for them, so the protection is "the app role
+  // may not touch this table at all" — enforced below the policy layer, where it
+  // cannot be defeated by a missing WHERE clause.
+  if (GLOBAL_TABLE_NAMES.size > 0) {
+    out.push(
+      '-- Deliberately global, therefore unreadable to the app role.',
+      '-- Revoking here is not belt-and-braces: RLS cannot protect a table that has',
+      '-- no tenant and no acting user to key on, so privilege denial is the control.',
+    )
+    for (const name of [...GLOBAL_TABLE_NAMES].sort()) {
+      const table = quoteIdent(name)
+      out.push(`REVOKE ALL ON ${table} FROM ${appRole};`, `REVOKE ALL ON ${table} FROM PUBLIC;`)
+    }
+    out.push('')
+  }
+
+  out.push(
     '-- 2. Row-level security -----------------------------------------------------',
     '-- FORCE matters: without it the table owner bypasses every policy, and the',
     '-- owner is the role that connects during migrations and maintenance.',
@@ -161,15 +196,47 @@ export function buildTenantRlsSql(input: TenantRlsConfig): string {
     }
   }
 
+  // Identity tables. Global rows belonging to one person, so the predicate is
+  // "this row is me", keyed on app.user_id — the companion setting to
+  // app.business_id. Same shape as the tenant root, one level up: it crosses
+  // people instead of businesses.
+  if (IDENTITY_TABLES.length > 0) {
+    out.push(
+      '-- Identity: a signed-in person may see exactly their own row ---------------',
+      '-- No business_id to test, so these are scoped by app.user_id instead.',
+      '-- Provisioning inserts the row inside withUser(id), which is why "insert my',
+      '-- own row" satisfies WITH CHECK while "insert somebody else" cannot.',
+      '',
+    )
+    for (const { name, selfColumn } of IDENTITY_TABLES) {
+      const tableSql = quoteIdent(name)
+      const selfPredicate = `${quoteIdent(selfColumn.name)} = current_setting(${userSettingLiteral})::uuid`
+      out.push(
+        `-- ${name}`,
+        `ALTER TABLE ${tableSql} ENABLE ROW LEVEL SECURITY;`,
+        `ALTER TABLE ${tableSql} FORCE ROW LEVEL SECURITY;`,
+        `DROP POLICY IF EXISTS user_self ON ${tableSql};`,
+        `CREATE POLICY user_self ON ${tableSql}`,
+        `  AS PERMISSIVE`,
+        `  FOR ALL`,
+        `  TO ${roles}`,
+        `  USING (${selfPredicate})`,
+        `  WITH CHECK (${selfPredicate});`,
+        '',
+      )
+    }
+  }
+
   out.push(
-    '-- 3. Sanity ----------------------------------------------------------------',
+    '-- 4. Sanity ----------------------------------------------------------------',
     '-- Verify after applying:',
     '--   npm run db:check:live',
     '--',
     '-- That check asserts, for every registry table, relrowsecurity = true,',
-    '-- relforcerowsecurity = true and one tenant_isolation policy; and that the',
-    '-- app role is neither superuser nor BYPASSRLS. Either of those would make',
-    '-- every policy above decorative.',
+    '-- relforcerowsecurity = true and exactly one policy (tenant_isolation,',
+    '-- tenant_self or user_self as appropriate); that the app role holds no',
+    '-- privilege on the GLOBAL_TABLES; and that the app role is neither superuser',
+    '-- nor BYPASSRLS. Either of those would make every policy above decorative.',
     '',
   )
 

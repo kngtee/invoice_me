@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { buildTenantRlsSql, quoteIdent } from '../src/db/tenant/rls'
-import { TENANT_ROOT_TABLES, TENANT_TABLES } from '../src/db/tenant/tables'
+import {
+  GLOBAL_TABLES,
+  IDENTITY_TABLES,
+  TENANT_ROOT_TABLES,
+  TENANT_TABLES,
+} from '../src/db/tenant/tables'
 
 const config = {
   appRole: 'invoice_app',
@@ -8,7 +13,7 @@ const config = {
   setting: 'app.business_id',
 }
 
-const POLICY_COUNT = TENANT_TABLES.length + TENANT_ROOT_TABLES.length
+const POLICY_COUNT = TENANT_TABLES.length + TENANT_ROOT_TABLES.length + IDENTITY_TABLES.length
 
 /** Block for one table, so assertions do not accidentally match a neighbour. */
 function blockFor(sql: string, table: string): string {
@@ -25,7 +30,7 @@ describe('buildTenantRlsSql', () => {
 
   it('emits one policy per protected table', () => {
     const sql = buildTenantRlsSql(config)
-    const policies = sql.match(/^CREATE POLICY tenant_(isolation|self) ON/gm) ?? []
+    const policies = sql.match(/^CREATE POLICY (tenant_isolation|tenant_self|user_self) ON/gm) ?? []
     expect(policies).toHaveLength(POLICY_COUNT)
   })
 
@@ -65,6 +70,31 @@ describe('buildTenantRlsSql', () => {
     }
   })
 
+  it('scopes each identity table to the acting user, on its own column', () => {
+    const sql = buildTenantRlsSql(config)
+    expect(IDENTITY_TABLES.length).toBeGreaterThan(0)
+    for (const { name, selfColumn } of IDENTITY_TABLES) {
+      const block = blockFor(sql, name)
+      expect(block, name).toContain('CREATE POLICY user_self')
+      // Not assumed: platform_admins keys on user_id, users on id.
+      expect(block, name).toContain(
+        `"${selfColumn.name}" = current_setting('app.user_id')::uuid`,
+      )
+      expect(block, name).toContain('WITH CHECK')
+      expect(block, name).toContain('FORCE ROW LEVEL SECURITY')
+    }
+  })
+
+  it('revokes the app role on tables that have no correct predicate', () => {
+    const sql = buildTenantRlsSql(config)
+    for (const name of Object.keys(GLOBAL_TABLES)) {
+      // Privilege denial is the only control a global table can have.
+      expect(sql, name).toContain(`REVOKE ALL ON "${name}" FROM "invoice_app";`)
+      // …and no policy, which would imply a predicate that cannot exist.
+      expect(sql, name).not.toContain(`CREATE POLICY tenant_isolation ON "${name}"`)
+    }
+  })
+
   it('grants privileges to the app and platform roles', () => {
     const sql = buildTenantRlsSql(config)
     expect(sql).toContain('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "public" TO "invoice_app"')
@@ -78,9 +108,21 @@ describe('buildTenantRlsSql', () => {
     expect(sql).toContain('IN SCHEMA "app"')
   })
 
+  it('honours a custom user setting name, independently of the tenant one', () => {
+    const sql = buildTenantRlsSql({ ...config, setting: 'tenant.id', userSetting: 'actor.id' })
+    expect(sql).toContain("current_setting('tenant.id')::uuid")
+    expect(sql).toContain("current_setting('actor.id')::uuid")
+    // No policy may still be reading the default setting.
+    expect(sql).not.toContain("current_setting('app.user_id')")
+    expect(sql).not.toContain("current_setting('app.business_id')")
+  })
+
   it('refuses an unsafe setting name', () => {
     expect(() => buildTenantRlsSql({ ...config, setting: "app.x'); drop table invoices; --" })).toThrow(
       /unsafe setting/i,
+    )
+    expect(() => buildTenantRlsSql({ ...config, userSetting: "app.x'); drop table users; --" })).toThrow(
+      /unsafe user setting/i,
     )
   })
 

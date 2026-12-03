@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertTenantId, TenantContextError } from '../src/db/tenant/client'
+import { assertTenantId, assertUserId, TenantContextError } from '../src/db/tenant/client'
 
 describe('assertTenantId', () => {
   const valid = '3f2a9c1e-8b4d-4c6a-9e1f-2b3c4d5e6f70'
@@ -30,5 +30,33 @@ describe('assertTenantId', () => {
       expect(error).toBeInstanceOf(TenantContextError)
       expect((error as Error).name).toBe('TenantContextError')
     }
+  })
+})
+
+describe('assertUserId', () => {
+  const valid = '3f2a9c1e-8b4d-4c6a-9e1f-2b3c4d5e6f70'
+
+  it('accepts a uuid', () => {
+    expect(assertUserId(valid)).toBe(valid)
+  })
+
+  it.each([
+    ['empty', ''],
+    ['not a uuid', 'user-a'],
+    ['partial', '3f2a9c1e'],
+    ['sql', "' or 1=1 --"],
+    ['number', 42],
+    ['null', null],
+    ['undefined', undefined],
+    ['object', { id: valid }],
+  ])('rejects %s', (_label, value) => {
+    expect(() => assertUserId(value)).toThrow(TenantContextError)
+  })
+
+  it('names the user id, not the tenant id, in its error', () => {
+    // The two settings fail for different reasons; a shared message would hide
+    // which context is missing.
+    expect(() => assertUserId('nope')).toThrow(/Invalid user id/)
+    expect(() => assertTenantId('nope')).toThrow(/Invalid tenant id/)
   })
 })

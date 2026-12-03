@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { Client } from 'pg'
-import { connectionString, roleNames, tenantSetting } from '../src/db/config'
+import { connectionString, roleNames, tenantSetting, userSetting } from '../src/db/config'
 import { loadEnvFile } from '../src/db/env'
 import { buildTenantRlsSql } from '../src/db/tenant/rls'
 
@@ -20,6 +20,7 @@ const sql = buildTenantRlsSql({
   appRole: names.app,
   platformRole: names.platform,
   setting: tenantSetting(),
+  userSetting: userSetting(),
 })
 
 if (mode === 'print') {

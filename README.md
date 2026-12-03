@@ -171,6 +171,12 @@ sign-in route once the service has verified the password).
 - **An email already owned by a different local row fails closed** rather than being
   adopted: two identities sharing an address means one account's tenants would be
   handed to another.
+- **Written in the user's own context.** `users` carries a `user_self` policy keyed on
+  `app.user_id`, so `ensureUserRow` runs inside `withUser(identity.userId)`. The row
+  being written *is* the id in the setting, which is exactly what `WITH CHECK` allows;
+  a transaction with no user context cannot touch the table at all. The table is written
+  by the app role and never by the platform role — provisioning is the user's own
+  business, not a cross-tenant administrative act.
 
 ## Frontend
 
@@ -201,32 +207,49 @@ is HttpOnly and never reaches client JS.
 
 Three files hold everything. They are the whole architecture:
 
-- `src/db/tenant/tables.ts` — `TENANT_TABLES`, the registry.
-- `src/db/tenant/rls.ts` — generates policy SQL from the registry.
-- `src/db/tenant/client.ts` — `withTenant()`, the only sanctioned way to query.
+- `src/db/tenant/tables.ts` — the four registries (tables, tenant root, identity, global).
+- `src/db/tenant/rls.ts` — generates policy SQL from the registries.
+- `src/db/tenant/client.ts` — `withTenant()` / `withUser()`, the only sanctioned way to query.
 
-### Adding a tenant-scoped table
+### Adding a table
 
-1. Define it in `src/db/schema/`, with `businessId` referencing `businesses.id`.
-2. Add it to `TENANT_TABLES`. The registry throws at import if the column is missing or
-   named anything other than `business_id`.
+1. Define it in `src/db/schema/`.
+2. Register it in exactly one of the four registries:
+   - carries `businessId` → `TENANT_TABLES`
+   - is a tenant itself (its PK *is* the tenant id) → `TENANT_ROOT_TABLES`
+   - is a global row owned by one person (has a column pointing at `users.id`) →
+     `IDENTITY_TABLES`, naming that column
+   - has neither, and no predicate could be correct → `GLOBAL_TABLES`, with a reason.
+     It is revoked from the app role.
 3. `npm run db:generate && npm run db:migrate && npm run db:rls:apply`.
 
-Skip step 2 and `npm run db:check` fails: it scans every exported table for a
-`business_id` column and refuses any table that is neither registered nor on the
-short, documented allowlist (`NON_TENANT_BUSINESS_SCOPED`). Skip the policy step
-and `db:check:live` fails. There is no silent path to an unprotected table.
+Skip step 2 and `npm run db:check` fails — the static check requires *every* exported
+table to be in a registry, so an unclassified table is a build failure rather than an
+unprotected table someone notices later. `db:check:live` catches the mirror-image case:
+a table that exists in the database but in no registry. There is no silent path to an
+unprotected table.
 
-### The two registry concepts
+### The four registry concepts
 
 | | Tables | Predicate |
 |---|---|---|
 | `TENANT_TABLES` | 14 tables with `business_id` | `business_id = current_setting('app.business_id')::uuid` |
 | `TENANT_ROOT_TABLES` | `businesses` | `id = current_setting('app.business_id')::uuid` |
+| `IDENTITY_TABLES` | `users` (`id`), `platform_admins` (`user_id`) | `<self column> = current_setting('app.user_id')::uuid` |
+| `GLOBAL_TABLES` | `webhook_events`, `admin_access_log` | none — `REVOKE ALL … FROM invoice_app` |
 
 `businesses` is the tenant root, so it has no `business_id` of its own — its primary
-key *is* the tenant id. Without that second policy the app role could read every
-merchant's row; that is the kind of gap this file exists to prevent.
+key *is* the tenant id. `users` is global too, but scoped to a *person*: the companion
+setting `app.user_id` answers "on whose behalf", where `app.business_id` answers "which
+tenant". `platform_admins` proves the predicate is not assumed: it has a surrogate
+primary key and points at a person through `user_id`, so each identity entry names its
+own column.
+
+The last row is the interesting one. RLS cannot protect a table with no tenant and no
+acting user to key on: any policy would either be a tautology or hide rows an operator
+needs. So those two get the opposite of a policy — no privilege for the app role, and
+the platform role (`BYPASSRLS`, audited) as the only route. Both are verified live by
+`npm run db:check:live` and `npm run db:prove`.
 
 ## Why three roles
 
@@ -251,7 +274,7 @@ import { withTenant } from '@/db/tenant/client'
 await withTenant(businessId, async (tx) => {
   const [invoice] = await tx.select().from(invoices).where(eq(invoices.id, id))
   // no business_id in this WHERE — RLS supplies it
-})
+}, { userId })   // optional, but set it whenever you have it
 ```
 
 `withTenant` opens a transaction and sets `app.business_id` with
@@ -259,12 +282,19 @@ await withTenant(businessId, async (tx) => {
 this correct behind PgBouncer in transaction mode: a session-level `SET` would leak
 the tenant into the next request that borrows the connection.
 
+The `userId` option sets `app.user_id` in the same statement. It is not required for
+tenant data, but without it any statement in that transaction touching `users` or
+`platform_admins` raises — a missing context is never a quiet empty result.
+
+Identity-only work uses `withUser(userId, …)` instead: it sets `app.user_id` and no
+tenant, and grants no access to tenant data. Sign-in provisioning runs there.
+
 The tenant id must come from a trusted resolution step — session membership, public
 invoice token, webhook reference. Never from a form field or request body, and never
 from a `businessId` URL parameter without checking it against a live membership.
 
-`withTenant` rejects non-UUID input before it reaches Postgres. That is hygiene, not
-authorization.
+`withTenant` and `withUser` reject non-UUID input before it reaches Postgres. That is
+hygiene, not authorization.
 
 ## The two legitimate cross-tenant paths
 
@@ -308,18 +338,15 @@ table carrying `business_id` that nothing knows about.
   next_invoice_no + 1 … RETURNING` inside the tenant transaction. Never a global
   sequence.
 - **Money is `bigint` in kobo**, not `integer` — ₦21.4M in kobo overflows int32.
-- **`users` and `platform_admins` are global.** They are not under tenant RLS, because
-  identity and platform staff are not tenant data. See gaps below.
+- **`users` and `platform_admins` are global, but not unprotected.** They carry no
+  `business_id`, so they sit in `IDENTITY_TABLES` and are scoped by `app.user_id`: a
+  signed-in person sees exactly their own row. `app.user_id` is the same setting the
+  tenant switcher will need.
 
 ## Known gaps
 
 Deliberate, and each has a defined next step:
 
-- **`users` is readable by the app role.** Auth tables are global by design, but a
-  missing filter could list every user. The row is now written by this app (see
-  *Provisioning the `users` row*), so the table is ours to protect. Fix: an
-  `id = current_setting('app.user_id', true)::uuid` policy — which needs `app.user_id`
-  set alongside `app.business_id`, the same setting the tenant switcher needs.
 - **No sign-up, password reset, or email verification UI.** Sign-in only. Accounts are
   created by the auth service (`POST /sign-up/email`) or in the Neon console; on a
   development branch sign-up is open, which is how `auth:e2e` gets an account.
@@ -329,9 +356,9 @@ Deliberate, and each has a defined next step:
   Until then, the discipline is by convention. It is a one-line ESLint
   `no-restricted-imports` once ESLint exists:
   `{ "paths": [{ "name": "@/db/client", "importNames": ["getAppDb", "getPlatformDb"] }] }`.
-- **Listing a user's businesses** (US-17, tenant switcher) needs an `app.user_id`
-  setting and a membership policy clause. MVP is one business per user, so it is not
-  built.
+- **Listing a user's businesses** (US-17, tenant switcher) needs the membership lookup
+  to run under the user's own context. `app.user_id` now exists (`withUser`), so what
+  remains is a membership-read policy clause and the UI. MVP is one business per user.
 - **No tenant-scoped restore.** Backups are whole-database. Accepted trade-off of
   pooling (PRD §13).
 - **`businesses.logo_file_id` has no FK** — it would be circular with `files`.
