@@ -81,3 +81,72 @@ li span {
 a {
   color: var(--accent);
 }
+
+section {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.5rem 1rem 1rem;
+  margin: 1.5rem 0;
+}
+
+form.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  max-width: 22rem;
+  margin-top: 1.5rem;
+}
+
+form.stack label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+form.stack label span {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+input {
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.55rem 0.7rem;
+}
+
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button {
+  font: inherit;
+  color: #ffffff;
+  background: var(--accent);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0.55rem 1rem;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+p.error {
+  color: #c0392b;
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  p.error {
+    color: #ff8a80;
+  }
+}
+

@@ -68,27 +68,90 @@ npm run start
 
 | Route | What it demonstrates |
 |---|---|
-| `/` | Renders |
+| `/` | Renders; shows the signed-in identity when there is one |
+| `/sign-in` | The sign-in form (server-rendered, redirects if already signed in) |
+| `/api/auth/sign-in` | Password → auth service → session cookie on this origin |
+| `/api/auth/sign-out` | Revokes at the auth service, then clears the cookie |
+| `/api/auth/session` | Who the current credential belongs to |
 | `/api/health` | Pool and app-role credentials work (`select 1`, no tenant table) |
 | `/api/tenants/{businessId}/customers` | session → membership → `withTenant()` → RLS |
 
-The tenant route takes the tenant id from the URL but never trusts it. It requires a
-Neon Auth bearer token, verified against `NEON_AUTH_JWKS_URL` in
-`src/auth/session.ts` — an unverified `sub` would just be a string the caller chose.
-It then checks membership *inside* the tenant transaction, so the membership check is
-itself under RLS: a non-member sees zero rows either way and cannot tell tenants apart
-by status code.
+The tenant route takes the tenant id from the URL but never trusts it. It accepts either
+credential (see [Auth and sessions](#auth-and-sessions)) and then checks membership
+*inside* the tenant transaction, so the membership check is itself under RLS: a
+non-member sees zero rows either way and cannot tell tenants apart by status code.
 
 | Request | Response |
 |---|---|
-| no token | `401` |
-| forged or expired token | `401` |
-| valid token, not a member | `403` |
-| valid token, member | that tenant's customers only |
+| no credential | `401` |
+| forged, expired or signed-out credential | `401` |
+| valid credential, not a member | `403` |
+| valid credential, member | that tenant's customers only |
+| malformed tenant id | `400` |
 
-Not built yet: a sign-in page, and cookie-based sessions. `sessionFromRequest` reads
-the `Authorization` header only, because the cookie name and its encryption belong to
-the auth service and should be read from it rather than guessed.
+## Auth and sessions
+
+Two credentials, verified two different ways. Both end at the same `Session`.
+
+| Credential | Who uses it | How it is verified |
+|---|---|---|
+| `Authorization: Bearer <jwt>` | scripts, API clients | locally, against `NEON_AUTH_JWKS_URL` (`verifySessionToken`) |
+| Cookie `invoice_session` | the browser | by asking the auth service `GET /get-session` (`sessionFromSessionToken`) |
+
+The cookie is *not* verified locally because its value is not a JWT. That was
+established by reading the service's own `Set-Cookie` header, not by assumption:
+
+```
+set-cookie: __Secure-neon-auth.session_token=<token>.<sig>;
+            Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=None; Partitioned
+```
+
+The value is an opaque token plus an HMAC the auth service owns, so only the service
+can judge it. `GET /get-session` is how you ask: it returns the session, and an invalid
+token answers **200 with a `null` body** — which is why `response.ok` alone is not a
+validity check.
+
+Three consequences shape the code:
+
+1. **Sign-in is server-side.** The service scopes its cookie to its own origin; a
+   browser calling it directly would leave the cookie somewhere this app can never
+   read it. `POST /api/auth/sign-in` calls the service, then re-issues the token on our
+   origin as `invoice_session` with our attributes (`HttpOnly`, `SameSite=Lax`,
+   `Path=/`, 7 days, `Secure` everywhere except loopback).
+2. **The cookie name is read, not guessed.** `findSessionCookie` parses the service's
+   `Set-Cookie` on every sign-in and adapts (loudly) if the name ever changes.
+3. **Nothing is cached.** Every cookie-authenticated request asks the service. That hop
+   buys immediate revocation: a signed-out or stolen cookie fails on its next use
+   instead of surviving until a JWT expires. If that latency ever matters, cache the
+   minted JWT for well under a minute — never past its `exp`.
+
+Sign-in details that are requirements rather than niceties:
+
+- The service rejects a sign-in with **no `Origin`** (`403 MISSING_OR_NULL_ORIGIN`), so
+  the route forwards its own origin. Behind a proxy that strips the forwarded headers,
+  set `APP_ORIGIN`; otherwise the value is the request's own origin.
+- `Origin`/`Sec-Fetch-Site` must be same-origin, and the body must be
+  `application/json` under 4 KB — a cross-site page cannot drive a login or a logout.
+- Only a `401` from the service becomes "Invalid email or password". An origin refusal
+  would otherwise read as a wrong password and send users chasing a password that was
+  never wrong; it is logged and surfaced as unavailable.
+- Sign-out **revokes first, then clears**. If revocation fails the cookie is still
+  cleared and the response says `revoked: false`, because refusing to sign someone out
+  is worse than an unconfirmed revocation.
+
+```bash
+npm run auth:e2e      # needs the app running, and a development database
+```
+
+`auth:e2e` creates a real auth account and two tenants, then proves the whole chain —
+sign-in sets a correctly-attributed cookie, the cookie identifies that user, the
+member tenant answers `200`, the non-member tenant answers `403`, and the cookie from
+*before* sign-out is dead afterwards — and removes everything it created.
+
+One limit worth knowing: managed Neon Auth has **no `delete-user` endpoint** (it answers
+`404`), so the test account itself survives the run. The script prints the address;
+remove it in the Neon console → Auth → Users. Everything in Postgres is cleaned up.
+
 
 ## The tenancy contract
 
@@ -211,8 +274,14 @@ Deliberate, and each has a defined next step:
 - **`users` is readable by the app role.** Auth tables are global by design, but a
   missing filter could list every user. Fix: give Better Auth its own role (or a
   `SECURITY DEFINER` lookup) and put a `id = current_setting('app.user_id')` policy on
-  `users`. Do this when auth is wired, not before — a policy here would break
-  sign-in-by-email silently.
+  `users`. Now that sign-in exists, the remaining obstacle is that `users` is written
+  by the application, not by the auth service — decide which one owns the row before
+  adding the policy.
+- **No sign-up, password reset, or email verification UI.** Sign-in only. Accounts are
+  created by the auth service (`POST /sign-up/email`) or in the Neon console; on a
+  development branch sign-up is open, which is how `auth:e2e` gets an account.
+- **Session revocation is only as immediate as the next request.** Deliberate: no
+  cache. See [Auth and sessions](#auth-and-sessions).
 - **No lint rule yet.** The PRD calls for banning the raw client outside `src/db/`.
   Until then, the discipline is by convention. It is a one-line ESLint
   `no-restricted-imports` once ESLint exists:

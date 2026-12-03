@@ -1,0 +1,84 @@
+import { NextResponse } from 'next/server'
+import { SESSION_COOKIE_MAX_AGE, sessionCookieHeader } from '@/auth/cookies'
+import { isSameOriginRequest, readJsonBody, requestOrigin, secureCookieFor } from '@/auth/request'
+import { AuthServiceError, signInWithPassword } from '@/auth/service'
+
+/**
+ * Sign-in. The only place a session cookie is created.
+ *
+ * The flow is deliberately server-side:
+ *
+ *   browser → POST /api/auth/sign-in → auth service → token → Set-Cookie on OUR
+ *   origin
+ *
+ * Doing it in the browser instead would put the session cookie on the auth
+ * service's domain, where this app's server-side routes can never read it.
+ *
+ * What is set here is not the whole session: the value is the auth service's
+ * token, so every request that uses it is checked against the service. That is
+ * why a sign-out is immediate rather than eventual.
+ */
+
+export const dynamic = 'force-dynamic'
+
+/** Same answer for "no body", "not JSON", "wrong types": one shape, no hints. */
+function badRequest(message: string): NextResponse {
+  return NextResponse.json({ error: message }, { status: 400 })
+}
+
+export async function POST(request: Request): Promise<NextResponse> {
+  if (!isSameOriginRequest(request)) {
+    return NextResponse.json({ error: 'cross-origin sign-in refused' }, { status: 403 })
+  }
+
+  const body = await readJsonBody(request)
+  if (!body) {
+    return badRequest('Expected a JSON body with an email and a password.')
+  }
+
+  const email = typeof body.email === 'string' ? body.email.trim() : ''
+  const password = typeof body.password === 'string' ? body.password : ''
+
+  // Length ceilings match the database (users.email is varchar(320)) and cap the
+  // work an unauthenticated caller can ask the auth service to do.
+  if (email.length < 3 || email.length > 320 || !email.includes('@')) {
+    return badRequest('Enter a valid email address.')
+  }
+  if (password.length < 1 || password.length > 512) {
+    return badRequest('Enter your password.')
+  }
+
+  try {
+    const user = await signInWithPassword(email, password, requestOrigin(request))
+
+    const response = NextResponse.json({
+      user: { email: user.email, name: user.name },
+    })
+
+    response.headers.append(
+      'set-cookie',
+      sessionCookieHeader(user.sessionToken, {
+        maxAge: SESSION_COOKIE_MAX_AGE,
+        secure: secureCookieFor(request),
+      }),
+    )
+
+    // The cookie value is a live credential: never store a response that carries
+    // one in any cache.
+    response.headers.set('cache-control', 'no-store')
+    return response
+  } catch (error) {
+    if (error instanceof AuthServiceError) {
+      // Only 401 is about the password. A 5xx from us means the auth service or its
+      // configuration failed, and that distinction is logged, not shown: the client
+      // gets a plain "unavailable" so an origin misconfiguration cannot be read as
+      // "your password is wrong".
+      if (error.status >= 500) {
+        console.error('[auth] sign-in failed', { status: error.status, code: error.code })
+      }
+      const message = error.status === 401 ? 'Invalid email or password.' : error.message
+      return NextResponse.json({ error: message }, { status: error.status })
+    }
+    throw error
+  }
+}
