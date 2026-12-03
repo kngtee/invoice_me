@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { SESSION_COOKIE_MAX_AGE, sessionCookieHeader } from '@/auth/cookies'
+import { ensureUserRow } from '@/auth/provision'
 import { isSameOriginRequest, readJsonBody, requestOrigin, secureCookieFor } from '@/auth/request'
-import { AuthServiceError, signInWithPassword } from '@/auth/service'
+import { AuthServiceError, signInWithPassword, signOutSession } from '@/auth/service'
 
 /**
  * Sign-in. The only place a session cookie is created.
@@ -24,6 +25,23 @@ export const dynamic = 'force-dynamic'
 /** Same answer for "no body", "not JSON", "wrong types": one shape, no hints. */
 function badRequest(message: string): NextResponse {
   return NextResponse.json({ error: message }, { status: 400 })
+}
+
+/**
+ * Revokes a session from a sign-in that could not be completed.
+ *
+ * Best effort by design: if the service will not revoke it, the session expires on
+ * its own, and failing the request harder would not help. What matters is that we
+ * tried, and said so in the log.
+ */
+async function discardSession(sessionToken: string, origin: string): Promise<void> {
+  try {
+    await signOutSession(sessionToken, origin)
+  } catch (error) {
+    console.warn('[auth] could not revoke the session from an abandoned sign-in', {
+      message: (error as Error).message,
+    })
+  }
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
@@ -50,6 +68,31 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   try {
     const user = await signInWithPassword(email, password, requestOrigin(request))
+
+    // The session is verified, so the local row can be created or refreshed. Doing
+    // this *before* handing out the cookie keeps the promise simple: a cookie from
+    // this route always belongs to a user this app can resolve.
+    try {
+      await ensureUserRow({
+        userId: user.userId,
+        email: user.email,
+        name: user.name,
+        emailVerified: user.emailVerified,
+      })
+    } catch (error) {
+      // The password was right but we cannot record the user, so no cookie is
+      // issued. Revoke the session we just created rather than leaving a live
+      // credential behind nobody can invalidate.
+      await discardSession(user.sessionToken, requestOrigin(request))
+      console.error('[auth] could not provision the users row', {
+        name: (error as Error).name,
+        message: (error as Error).message,
+      })
+      return NextResponse.json(
+        { error: 'Could not prepare your account. Try again in a moment.' },
+        { status: 502 },
+      )
+    }
 
     const response = NextResponse.json({
       user: { email: user.email, name: user.name },

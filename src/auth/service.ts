@@ -35,6 +35,7 @@ export interface SignedInUser {
   userId: string
   email: string | null
   name: string | null
+  emailVerified: boolean
   /** Value for our cookie: `<token>.<signature>`. */
   sessionToken: string
   /** Name the service used for its own cookie, for drift detection. */
@@ -43,7 +44,7 @@ export interface SignedInUser {
 
 interface SignInResponse {
   token?: unknown
-  user?: { id?: unknown; email?: unknown; name?: unknown }
+  user?: { id?: unknown; email?: unknown; name?: unknown; emailVerified?: unknown }
 }
 
 const REQUEST_TIMEOUT_MS = 10_000
@@ -166,6 +167,7 @@ export async function signInWithPassword(
     userId,
     email: typeof body.user?.email === 'string' ? body.user.email : null,
     name: typeof body.user?.name === 'string' ? body.user.name : null,
+    emailVerified: body.user?.emailVerified === true,
     sessionToken: cookie.value,
     cookieName: cookie.name,
   }

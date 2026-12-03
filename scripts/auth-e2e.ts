@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { neonAuthConfig } from '../src/auth/config'
 import { SESSION_COOKIE, findSessionCookie, getSessionCookieName } from '../src/auth/cookies'
 import { loadEnvFile } from '../src/db/env'
@@ -149,47 +149,14 @@ try {
   ok(`auth account created (user id ${authUserId ?? 'missing'})`)
   if (!authUserId) throw new Error('sign-up returned no user id')
 
-  // 2. Provision two tenants through the platform role — the sanctioned
-  //    cross-tenant path. The user is a member of A only, which is what makes the
-  //    403 below a real membership check rather than a missing-row accident.
-  const provisioned = await withPlatform(async (tx) => {
-    await tx.insert(users).values({
-      id: authUserId as string,
-      email,
-      name: 'E2E User',
-      emailVerifiedAt: new Date(),
-    })
-
-    const created = await tx
-      .insert(businesses)
-      .values([
-        { slug: `e2e-a-${suffix}`, name: 'E2E Tenant A' },
-        { slug: `e2e-b-${suffix}`, name: 'E2E Tenant B' },
-      ])
-      .returning({ id: businesses.id })
-
-    const [a, b] = created
-    if (!a || !b) throw new Error('tenant provisioning returned fewer than two rows')
-
-    await tx.insert(memberships).values({
-      businessId: a.id,
-      userId: authUserId as string,
-      role: 'owner',
-      acceptedAt: new Date(),
-    })
-
-    return { a: a.id, b: b.id }
-  })
-
-  tenantA = provisioned.a
-  tenantB = provisioned.b
-  ok(`provisioned tenant A (${tenantA}) and tenant B (${tenantB}); member of A only`)
-
-  // 3. Unauthenticated access is refused.
-  const anonymous = await call(`/api/tenants/${tenantA}/customers`)
+  // 2. Unauthenticated access is refused before the tenant is even resolved. A
+  //    random uuid is used on purpose: a 401 here cannot be explained by a
+  //    missing tenant, only by a missing credential.
+  const probeId = randomUUID()
+  const anonymous = await call(`/api/tenants/${probeId}/customers`)
   expectEqual('no cookie → status', anonymous.status, 401)
 
-  const forged = await call(`/api/tenants/${tenantA}/customers`, {
+  const forged = await call(`/api/tenants/${probeId}/customers`, {
     cookie: `${SESSION_COOKIE}=aaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbb`,
   })
   expectEqual('forged cookie → status', forged.status, 401)
@@ -197,7 +164,7 @@ try {
   const noSession = await call('/api/auth/session')
   expectEqual('no cookie → /api/auth/session status', noSession.status, 401)
 
-  // 4. Wrong password must not create a session.
+  // 3. Wrong password must not create a session, and must not create a user row.
   const wrong = await call('/api/auth/sign-in', {
     method: 'POST',
     body: { email, password: 'definitely-not-the-password' },
@@ -205,7 +172,7 @@ try {
   expectEqual('wrong password → status', wrong.status, 401)
   expectEqual('wrong password → no session cookie', ourCookie(wrong), null)
 
-  // 5. The real sign-in.
+  // 4. The real sign-in.
   const signIn = await call('/api/auth/sign-in', { method: 'POST', body: { email, password } })
   expectEqual('sign-in → status', signIn.status, 200)
 
@@ -240,7 +207,7 @@ try {
     !signIn.setCookies.some((header) => header.includes('neon-auth.session_token')),
   )
 
-  // 6. The cookie identifies the same person the auth service created.
+  // 5. The cookie identifies the same person the auth service created.
   const session = await call('/api/auth/session', { cookie })
   expectEqual('cookie → /api/auth/session status', session.status, 200)
   expectEqual(
@@ -250,7 +217,67 @@ try {
   )
   expectEqual('cookie → email', (session.json as { email?: unknown } | null)?.email, email)
 
-  // 7. The tenant route now works with the cookie — the whole point.
+  // 6. Signing in provisioned the local `users` row. Nothing else in this script
+  //    inserts it: the row has to exist because sign-in created it.
+  const localRows = await withPlatform((tx) =>
+    tx
+      .select({
+        id: users.id,
+        email: users.email,
+        name: users.name,
+        passwordHash: users.passwordHash,
+      })
+      .from(users)
+      .where(eq(users.id, authUserId as string)),
+  )
+  expectEqual('users row count after first sign-in', localRows.length, 1)
+  expectEqual('users row id matches the auth user', localRows[0]?.id, authUserId)
+  expectEqual('users row email', localRows[0]?.email, email)
+  expectEqual('users row name comes from the auth service', localRows[0]?.name, 'E2E User')
+  // Passwords stay at the auth service; storing one here would mean two sources of
+  // truth and a hash this app never needs.
+  expectEqual('users row has no password hash', localRows[0]?.passwordHash, null)
+
+  // 6b. Signing in again refreshes rather than duplicates — it is the normal case,
+  //     not an edge one.
+  const secondSignIn = await call('/api/auth/sign-in', { method: 'POST', body: { email, password } })
+  expectEqual('second sign-in → status', secondSignIn.status, 200)
+  const afterSecond = await withPlatform((tx) =>
+    tx.select({ id: users.id }).from(users).where(eq(users.email, email)),
+  )
+  expectEqual('users rows after second sign-in', afterSecond.length, 1)
+
+  // 7. Provision two tenants through the platform role — the sanctioned cross-tenant
+  //    path. The user is a member of A only, which is what makes the 403 below a
+  //    real membership check rather than a missing-row accident. The membership
+  //    insert also proves the FK is satisfied by the provisioned row.
+  const provisioned = await withPlatform(async (tx) => {
+    const created = await tx
+      .insert(businesses)
+      .values([
+        { slug: `e2e-a-${suffix}`, name: 'E2E Tenant A' },
+        { slug: `e2e-b-${suffix}`, name: 'E2E Tenant B' },
+      ])
+      .returning({ id: businesses.id })
+
+    const [a, b] = created
+    if (!a || !b) throw new Error('tenant provisioning returned fewer than two rows')
+
+    await tx.insert(memberships).values({
+      businessId: a.id,
+      userId: authUserId as string,
+      role: 'owner',
+      acceptedAt: new Date(),
+    })
+
+    return { a: a.id, b: b.id }
+  })
+
+  tenantA = provisioned.a
+  tenantB = provisioned.b
+  ok(`provisioned tenant A (${tenantA}) and tenant B (${tenantB}); member of A only`)
+
+  // 8. The tenant route now works with the cookie — the whole point.
   const ownTenant = await call(`/api/tenants/${tenantA}/customers`, { cookie })
   expectEqual('member of A → status', ownTenant.status, 200)
   expectTrue(
@@ -258,7 +285,7 @@ try {
     Array.isArray((ownTenant.json as { customers?: unknown } | null)?.customers),
   )
 
-  // 8. The bearer path, end to end. The two credentials must agree: a JWT minted
+  // 9. The bearer path, end to end. The two credentials must agree: a JWT minted
   //    from this session verifies locally against the JWKS, including the issuer
   //    and audience checks, and reaches the same tenant.
   const sessionValue = cookie.slice(`${SESSION_COOKIE}=`.length)
@@ -282,15 +309,15 @@ try {
     expectEqual('bearer token → not a member of B status', bearerOther.status, 403)
   }
 
-  // 9. Authenticated, but not a member: 403, not a leak and not a 404 oracle.
+  // 10. Authenticated, but not a member: 403, not a leak and not a 404 oracle.
   const otherTenant = await call(`/api/tenants/${tenantB}/customers`, { cookie })
   expectEqual('not a member of B → status', otherTenant.status, 403)
 
-  // 10. A malformed tenant id is rejected before any database work.
+  // 11. A malformed tenant id is rejected before any database work.
   const badId = await call('/api/tenants/not-a-uuid/customers', { cookie })
   expectEqual('malformed tenant id → status', badId.status, 400)
 
-  // 11. Cross-site sign-in is refused, so another origin cannot drive a login.
+  // 12. Cross-site sign-in is refused, so another origin cannot drive a login.
   const crossSite = await call('/api/auth/sign-in', {
     method: 'POST',
     headers: { origin: 'https://evil.example' },
@@ -298,13 +325,13 @@ try {
   })
   expectEqual('cross-origin sign-in → status', crossSite.status, 403)
 
-  // 12. Sign-out revokes at the service, then clears the cookie.
+  // 13. Sign-out revokes at the service, then clears the cookie.
   const signOut = await call('/api/auth/sign-out', { method: 'POST', cookie })
   expectEqual('sign-out → status', signOut.status, 200)
   expectEqual('sign-out → revocation confirmed', (signOut.json as { revoked?: unknown }).revoked, true)
   expectTrue('sign-out → clears the cookie', ourCookie(signOut) === null)
 
-  // 13. The old cookie value is dead, not merely forgotten by the browser. This is
+  // 14. The old cookie value is dead, not merely forgotten by the browser. This is
   //     what the missing session cache buys: revocation is immediate.
   const afterSignOut = await call('/api/auth/session', { cookie })
   expectEqual('signed-out cookie → /api/auth/session status', afterSignOut.status, 401)
