@@ -83,6 +83,11 @@ npm test           # vitest, no database or network needed
 | `/api/auth/session` | Who the current credential belongs to |
 | `/api/health` | Pool and app-role credentials work (`select 1`, no tenant table) |
 | `/api/tenants/{businessId}/customers` | session → membership → `withTenant()` → RLS |
+| `/admin` | Platform console: tenant list, invite form, suspend/activate |
+| `/api/admin/businesses` | `GET` list + audit strip, `POST` create a tenant by invitation |
+| `/api/admin/businesses/{businessId}` | `PATCH` status; always writes `admin_access_log` |
+| `/invite/{token}` | Public accept page (the link is the credential; `noindex`) |
+| `/api/invitations/{token}` | `GET` preview, `POST` create the account and claim the tenant |
 
 The tenant route takes the tenant id from the URL but never trusts it. It accepts either
 credential (see [Auth and sessions](#auth-and-sessions)) and then checks membership
@@ -96,6 +101,50 @@ non-member sees zero rows either way and cannot tell tenants apart by status cod
 | valid credential, not a member | `403` |
 | valid credential, member | that tenant's customers only |
 | malformed tenant id | `400` |
+
+### The admin console
+
+There is no public sign-up. A tenant exists only because a platform admin created it,
+and the only way in is an invitation emailed to its owner.
+
+| Request to `/api/admin/*` | Response |
+|---|---|
+| no session | `401` |
+| session, no `platform_admins` grant | `404` (not `403`: a customer should not learn the console exists) |
+| cross-origin `POST`/`PATCH` | `403` |
+| admin | the action, plus an `admin_access_log` row |
+
+The guard (`guardAdminRoute`) answers "who you are" by reading the caller's own
+`platform_admins` row through `withUser` — the `user_self` policy permits exactly that
+one row and nothing else, so checking admin-ness never needs a cross-tenant read. What
+the query is then allowed to *do* is a separate question, answered by the audited
+functions in `src/db/tenant/admin.ts`, which are the only place in the app that imports
+`withPlatform` for request handling. Every write there is paired with its
+`admin_access_log` row in one transaction, and cannot be separated from it.
+
+Creating a tenant is one transaction (business row, owner invitation, audit row) with
+the email sent *after* it. If the send fails the response says
+`emailDelivered: false` and the tenant stays in `pending_invitation`: a resend is a new
+invitation, never a rollback. That status is not settable from the console — only an
+invitation leads out of it.
+
+### Claiming an invitation
+
+`/invite/{token}` is the one unauthenticated write in the product. Only the SHA-256
+hash of the token is stored, so a database dump contains nothing redeemable, and the
+raw token never comes back from any API — it exists in the email and nowhere else.
+
+The claim runs in two halves with different authority: a narrow platform-role lookup
+resolves the hash to a tenant id (the caller cannot name one yet), then everything that
+changes — `accepted_at`, the `owner` membership, the flip from `pending_invitation` to
+`active` — happens inside `withTenant`. The acceptance update is conditional on
+`accepted_at is null`, so two clicks on the same link cannot both win.
+
+The auth account is created *before* the claim (identity belongs to the auth service and
+cannot be rolled back by our transaction). An address that already has an account is not
+re-signed-up: the page says to sign in and reopen the link, and the claim then runs
+against the existing session. The invited address must match the signed-in one — the
+link decides who is admitted, not the form.
 
 ## Auth and sessions
 
@@ -441,7 +490,13 @@ Deliberate, and each has a defined next step:
   variable. `process.loadEnvFile` was not usable here: it has no defined
   precedence between two files.
 - Neon Auth is provisioned; `src/auth/config.ts` validates its URLs and
-  `src/auth/session.ts` verifies tokens against its JWKS. Sign-in is not built.
+  `src/auth/session.ts` verifies tokens against its JWKS.
+- **Manual step, not code**: Neon Auth sends its own verification and password-reset
+  mail. To send it through Resend instead of Neon's default, point the provider at
+  Resend in the Neon console (Auth → Email provider). The app's own invitation mail is
+  separate and already Resend-direct: it needs `RESEND_API_KEY` and
+  `INVITATION_FROM_EMAIL` in `.env` (`src/email/sender.ts`). Without them,
+  `inviteNewTenant` still creates the tenant and reports `emailDelivered: false`.
 - Tests run via `npm test`. On this machine the Git Bash `./node_modules/.bin/vitest`
   shim fails with a module-state error; `npm test` (and PowerShell) works. Not a
   project issue.

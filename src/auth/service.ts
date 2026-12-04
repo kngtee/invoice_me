@@ -85,6 +85,60 @@ async function errorDetail(response: Response): Promise<{ message: string; code:
 }
 
 /**
+ * Creates an account at the auth service, for the invitation flow only.
+ *
+ * There is deliberately no public sign-up route behind this: the only caller is
+ * `/invite/[token]`, where an invitation has already proved the address belongs to
+ * someone the platform decided to admit. Open registration would let anyone mint a
+ * tenant, which is the decision this product made not to allow.
+ *
+ * Sign-up (unlike sign-in) needs an `origin` header — the service treats it as a
+ * callback origin — so the caller passes its own.
+ *
+ * Returns the new user id. The caller then signs in normally, so there is one path
+ * that establishes a session rather than two.
+ */
+export async function signUpWithPassword(
+  email: string,
+  password: string,
+  name: string,
+  origin: string,
+): Promise<string> {
+  const response = await postJson('sign-up/email', { email, password, name }, { origin })
+
+  if (!response.ok) {
+    const { message, code } = await errorDetail(response)
+
+    // An address that already has an account is not a service failure: the invitee
+    // registered earlier, or opened this link twice. Reported as a conflict so the
+    // page can tell them to sign in instead of showing a 502.
+    if (response.status === 422 || response.status === 409 || /exist/i.test(message)) {
+      throw new AuthServiceError(
+        'An account already exists for this address. Sign in, then open the link again.',
+        409,
+        code,
+      )
+    }
+    throw new AuthServiceError(
+      'The auth service refused the sign-up.',
+      response.status === 429 ? 429 : 502,
+      code,
+    )
+  }
+
+  let body: { user?: { id?: unknown } }
+  try {
+    body = (await response.json()) as { user?: { id?: unknown } }
+  } catch {
+    throw new AuthServiceError('Sign-up response was unreadable.', 502)
+  }
+
+  const userId = typeof body.user?.id === 'string' ? body.user.id : null
+  if (!userId) throw new AuthServiceError('Sign-up returned no user.', 502)
+  return userId
+}
+
+/**
  * Exchanges an email and password for a session.
  *
  * `origin` is the site the sign-in is happening on. It is not decoration: the

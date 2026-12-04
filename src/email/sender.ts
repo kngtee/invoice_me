@@ -24,6 +24,12 @@ export interface EmailSender {
   send(message: EmailMessage): Promise<void>
 }
 
+/**
+ * Just the shape of an environment, so a test can pass `{}` without pretending to be
+ * a whole `process.env` (which requires `NODE_ENV`).
+ */
+export type EnvLike = Record<string, string | undefined>
+
 export class EmailError extends Error {
   constructor(
     message: string,
@@ -74,7 +80,7 @@ export function resendSender(options: { apiKey: string; from: string }): EmailSe
 }
 
 /** Reads the two variables Resend needs. Both are required — there is no default From. */
-export function emailSenderFromEnv(env: NodeJS.ProcessEnv = process.env): EmailSender {
+export function emailSenderFromEnv(env: EnvLike = process.env): EmailSender {
   const apiKey = env.RESEND_API_KEY?.trim()
   const from = env.INVITATION_FROM_EMAIL?.trim()
 
@@ -82,6 +88,22 @@ export function emailSenderFromEnv(env: NodeJS.ProcessEnv = process.env): EmailS
   if (!from) throw new EmailError('INVITATION_FROM_EMAIL is not set; there is no sender address.')
 
   return resendSender({ apiKey, from })
+}
+
+/**
+ * The same sender, resolved at send time instead of at construction.
+ *
+ * Request handlers must not be able to fail *before* a tenant is created just because
+ * the mail provider is unconfigured or down. With this, a missing `RESEND_API_KEY`
+ * surfaces as one failed send — which `inviteNewTenant` already reports as
+ * `emailDelivered: false` — rather than as a 500 that leaves no tenant behind.
+ */
+export function lazyEmailSenderFromEnv(env: EnvLike = process.env): EmailSender {
+  return {
+    async send(message) {
+      return emailSenderFromEnv(env).send(message)
+    },
+  }
 }
 
 /**
