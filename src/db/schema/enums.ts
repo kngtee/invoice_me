@@ -10,6 +10,13 @@ export const businessStatus = pgEnum('business_status', [
   'suspended_billing',
   'suspended_compliance',
   'deleted',
+  /**
+   * A tenant that exists because an invitation was sent, and has not been claimed
+   * yet. It is real — the row, the owner invitation and the slug all exist — so a
+   * failed send never has to be undone: resending is just another invitation.
+   * Appended last: order in this list is migration order, so new values go at the end.
+   */
+  'pending_invitation',
 ])
 
 export const membershipRole = pgEnum('membership_role', [
