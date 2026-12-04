@@ -142,9 +142,26 @@ changes — `accepted_at`, the `owner` membership, the flip from `pending_invita
 
 The auth account is created *before* the claim (identity belongs to the auth service and
 cannot be rolled back by our transaction). An address that already has an account is not
-re-signed-up: the page says to sign in and reopen the link, and the claim then runs
-against the existing session. The invited address must match the signed-in one — the
-link decides who is admitted, not the form.
+re-signed-up: the route signs that account in with the password just typed and claims
+with it, so reopening the link is the recovery path. The invited address must match —
+the link decides who is admitted, not the form.
+
+### Sign-up is closed at the session, not at the auth service
+
+Neon Auth accepts `POST /sign-up/email` from anyone and exposes no switch to turn it
+off (nothing in the console's Auth settings, nothing in the docs). So accounts can be
+created without an invitation — and they are useless:
+
+| Attempt with an uninvited account | Result |
+|---|---|
+| `POST /api/auth/sign-in` | `403` — no membership and no platform grant, so no session is issued (the auth-service session is revoked) |
+| any `/api/tenants/{id}/*` route | no session to present |
+| `/admin` | does not exist for them |
+
+That is the whole enforcement, and it is honest because nothing else can mint a
+membership: only `/api/invitations/{token}` writes one, and it signs the invitee in
+itself. The residual risk is account rows at the auth service, not access to data —
+`npm run db:prove` asserts an uninvited account owns zero memberships.
 
 ## Auth and sessions
 

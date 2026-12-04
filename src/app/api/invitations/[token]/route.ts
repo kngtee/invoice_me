@@ -119,7 +119,36 @@ export async function POST(
 
     // The invitation's own address, not the submitted one: the link decides who is
     // being admitted, so there is nothing for the caller to choose here.
-    const userId = await signUpWithPassword(invitation.email, password, name, origin)
+    //
+    // An address that already has an account is *not* a dead end. That state is
+    // reachable — the auth service accepts sign-ups on its own origin, and a claim
+    // can fail after the account exists — so the second half of this branch signs the
+    // existing account in and claims with it. Because sign-in refuses accounts with
+    // no workspace, this route is the only way an invitee ever gets a session, and
+    // also how they recover one.
+    let userId: string
+    try {
+      userId = await signUpWithPassword(invitation.email, password, name, origin)
+    } catch (error) {
+      if (!(error instanceof AuthServiceError) || error.status !== 409) throw error
+
+      const existing = await signInWithPassword(invitation.email, password, origin)
+      const accepted = await acceptInvitation({
+        rawToken: token,
+        userId: existing.userId,
+        email: existing.email ?? invitation.email,
+      })
+
+      const response = NextResponse.json(accepted, { headers: { 'cache-control': 'no-store' } })
+      response.headers.append(
+        'set-cookie',
+        sessionCookieHeader(existing.sessionToken, {
+          maxAge: SESSION_COOKIE_MAX_AGE,
+          secure: secureCookieFor(request),
+        }),
+      )
+      return response
+    }
 
     await ensureUserRow({ userId, email: invitation.email, name, emailVerified: false })
 

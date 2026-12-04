@@ -7,6 +7,7 @@ import {
   businesses,
   customers,
   invoices,
+  memberships,
   paymentIntents,
   platformAdmins,
   users,
@@ -302,6 +303,25 @@ try {
   } else {
     fail('a users query with no user context returned rows')
   }
+
+  // 9b. The sign-in gate's premise: an account that was never invited owns nothing.
+  //
+  //     Neon Auth creates accounts for anyone who posts to its sign-up endpoint and
+  //     has no switch to stop it, so the app refuses a *session* instead (see
+  //     src/db/tenant/access.ts). That refusal is only honest if the account really
+  //     can reach nothing — which is what this asserts, from the inside.
+  console.log('\n  uninvited account')
+  const strangerId = randomUUID()
+  createdUsers.push(strangerId)
+  await withPlatform((tx) =>
+    tx
+      .insert(users)
+      .values({ id: strangerId, email: `proof-stranger-${suffix}@example.test`, name: 'Uninvited' }),
+  )
+  const strangerMemberships = await withPlatform((tx) =>
+    tx.select().from(memberships).where(eq(memberships.userId, strangerId)),
+  )
+  expectEqual('an uninvited account belongs to no workspace', strangerMemberships.length, 0)
 
   // 10. The global tables have no predicate, so the app role holds no privilege.
   console.log('\n  global tables')

@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server'
 import { SESSION_COOKIE_MAX_AGE, sessionCookieHeader } from '@/auth/cookies'
+import { findPlatformAdmin } from '@/auth/platform-admin'
 import { ensureUserRow } from '@/auth/provision'
 import { isSameOriginRequest, readJsonBody, requestOrigin, secureCookieFor } from '@/auth/request'
 import { AuthServiceError, signInWithPassword, signOutSession } from '@/auth/service'
+import { userHasWorkspace } from '@/db/tenant/access'
 
 /**
  * Sign-in. The only place a session cookie is created.
@@ -91,6 +93,30 @@ export async function POST(request: Request): Promise<NextResponse> {
       return NextResponse.json(
         { error: 'Could not prepare your account. Try again in a moment.' },
         { status: 502 },
+      )
+    }
+
+    // The access gate, and the reason it lives here rather than in the auth service.
+    //
+    // Neon Auth accepts `POST /sign-up/email` from anyone and exposes no switch to
+    // close it, so accounts can be created without an invitation. What creates a
+    // *workspace* is only ever an invitation claim. An account with neither a
+    // membership nor a platform grant therefore gets no session: it exists at the
+    // auth service and is useless here, which is the closest thing to "no public
+    // sign-up" we can enforce alone.
+    //
+    // Not a dead end for real invitees: `/api/invitations/[token]` signs the invitee
+    // in itself once the claim succeeds, so an account stranded by a failed claim is
+    // recovered by reopening the link — not by this route.
+    const isAdmin = await findPlatformAdmin(user.userId)
+    if (!isAdmin && !(await userHasWorkspace(user.userId))) {
+      await discardSession(user.sessionToken, requestOrigin(request))
+      return NextResponse.json(
+        {
+          error:
+            'This account is not part of a workspace yet. Open the invitation link that was emailed to you to join one.',
+        },
+        { status: 403 },
       )
     }
 

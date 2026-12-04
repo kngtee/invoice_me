@@ -151,8 +151,8 @@ export default function AcceptInvitationForm({ token }: { token: string }) {
       </form>
 
       <p className="text-xs text-muted-foreground">
-        Already have an account for {preview.data.email}? Sign in first, then open this link
-        again.
+        Already have an account for {preview.data.email}? Enter that account&apos;s password —
+        this link will sign you in and add you to the workspace.
       </p>
     </div>
   )
