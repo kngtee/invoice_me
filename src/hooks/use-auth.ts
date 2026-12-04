@@ -36,8 +36,15 @@ export const sessionQueryKey = ['session'] as const
  *
  * A 401 is an answer, not a failure: it is what "signed out" looks like over HTTP,
  * so it is converted to null here and never reaches an error boundary.
+ *
+ * `initialSessionAt` is when the *server* read the session, and it is not
+ * optional decoration: `initialDataUpdatedAt` decides how stale the seeded value
+ * already is. Computing it here with Date.now() would mean reading the clock
+ * during render — impure, and wrong under React's concurrency rules, since two
+ * renders of the same tree could disagree. The server already knows the moment;
+ * it passes it down.
  */
-export function useSession(initialSession?: SessionView | null) {
+export function useSession(initialSession?: SessionView | null, initialSessionAt?: number) {
   return useQuery<SessionView | null>({
     queryKey: sessionQueryKey,
     queryFn: async () => {
@@ -58,7 +65,7 @@ export function useSession(initialSession?: SessionView | null) {
     // page does not pin a wrong "signed out" state into the cache.
     ...(initialSession === undefined
       ? {}
-      : { initialData: initialSession, initialDataUpdatedAt: Date.now() }),
+      : { initialData: initialSession, initialDataUpdatedAt: initialSessionAt }),
     staleTime: 30_000,
   })
 }

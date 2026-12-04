@@ -1,7 +1,6 @@
 import { getTableColumns, getTableName } from 'drizzle-orm'
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core'
 import {
-  adminAccessLog,
   auditLogs,
   bankAccounts,
   businesses,
@@ -19,7 +18,6 @@ import {
   platformAdmins,
   subscriptions,
   users,
-  webhookEvents,
 } from '../schema'
 
 /**

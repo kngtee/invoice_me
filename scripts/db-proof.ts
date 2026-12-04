@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { eq, inArray } from 'drizzle-orm'
-import { closeDbPools, getAppDb, getPlatformDb } from '../src/db/client'
+import { closeDbPools, getAppDb } from '../src/db/client'
 import { connectionString, redactUrl } from '../src/db/config'
 import { loadEnvFile } from '../src/db/env'
 import {

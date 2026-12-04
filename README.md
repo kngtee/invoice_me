@@ -66,6 +66,14 @@ npm run build    # production build
 npm run start
 ```
 
+Then, before pushing:
+
+```bash
+npm run lint       # no raw client outside src/db/ (see Enforcement below)
+npm run typecheck  # tsc --noEmit
+npm test           # vitest, no database or network needed
+```
+
 | Route | What it demonstrates |
 |---|---|
 | `/` | Renders; shows the signed-in identity when there is one |
@@ -324,6 +332,39 @@ from a `businessId` URL parameter without checking it against a live membership.
 `withTenant` and `withUser` reject non-UUID input before it reaches Postgres. That is
 hygiene, not authorization.
 
+### Enforcement: the lint rule
+
+The discipline above is a rule, not a convention. `npm run lint` fails on any import
+of the raw client outside `src/db/`:
+
+```js
+'no-restricted-imports': ['error', {
+  paths: [
+    { name: '@/db/client', … },
+    { name: '@/db/tenant/client', importNames: ['withPlatform'], … },
+  ],
+  patterns: [{ group: ['**/db/client'], … }],
+}]
+```
+
+- `**/db/client` catches relative escapes as well as the alias (`../db/client`), and
+  deliberately does not match `@/db/tenant/client`.
+- `withPlatform` is banned separately from the module it lives in: bypassing RLS is a
+  distinct act from bypassing the helpers, and only audited cross-tenant paths (the
+  webhook resolution, and `scripts/`) may do either.
+- `scripts/**` is exempt: those tools span all three roles by design, and they are the
+  things that verify the rule holds. `src/db/**` is exempt because it is the
+  implementation.
+- The health check is the one query the app makes without a tenant. It lives in
+  `src/db/health.ts` rather than in the route, so the rule has no exceptions in
+  `src/app/`.
+
+ESLint is configured per Next 16's own docs (`eslint-config-next` core-web-vitals +
+typescript, flat config). It also runs the React compiler rules, which is how
+`useSession`'s `initialDataUpdatedAt: Date.now()` got caught — reading the clock during
+render. The timestamp now comes from the server, where it is the moment the session was
+actually read.
+
 ## The two legitimate cross-tenant paths
 
 Everything else must be tenant-scoped. These two cannot be, and both are narrow:
@@ -344,6 +385,12 @@ request handler, the design is wrong somewhere else.
 **Static (`db:check`)** — a schema table with `business_id` that is not registered;
 a registry entry with no `business_id` column; a stale allowlist entry; a duplicate
 registry entry.
+
+**Lint (`npm run lint`)** — an import of the raw client (`getAppDb`, `getPlatformDb`)
+outside `src/db/`; a use of `withPlatform` outside the audited paths. Both are the
+mistake that silently disables tenant isolation, so both are build failures rather than
+review comments. It also runs `next/no-img-element`, `next/no-html-link-for-pages`, the
+hooks rules and the React compiler rules over `src/`.
 
 **Live (`db:check:live`)** — RLS disabled or not forced on any protected table; a
 missing or wrongly shaped policy; `WITH CHECK` absent (an insert-only leak); the app
@@ -380,10 +427,6 @@ Deliberate, and each has a defined next step:
   development branch sign-up is open, which is how `auth:e2e` gets an account.
 - **Session revocation is only as immediate as the next request.** Deliberate: no
   cache. See [Auth and sessions](#auth-and-sessions).
-- **No lint rule yet.** The PRD calls for banning the raw client outside `src/db/`.
-  Until then, the discipline is by convention. It is a one-line ESLint
-  `no-restricted-imports` once ESLint exists:
-  `{ "paths": [{ "name": "@/db/client", "importNames": ["getAppDb", "getPlatformDb"] }] }`.
 - **Listing a user's businesses** (US-17, tenant switcher) needs the membership lookup
   to run under the user's own context. `app.user_id` now exists (`withUser`), so what
   remains is a membership-read policy clause and the UI. MVP is one business per user.

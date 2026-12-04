@@ -12,10 +12,23 @@ const endpoints = [
   { path: '/api/tenants/{businessId}/customers', note: 'session → membership → RLS' },
 ]
 
+/**
+ * The session plus when it was read.
+ *
+ * Kept out of the component body on purpose: the timestamp is what makes the
+ * client-side seed honest (`initialDataUpdatedAt`), and reading the clock during
+ * render is impure. Here it happens once, in a plain async function, at the
+ * moment the server actually resolved the session.
+ */
+async function readSessionForSeed() {
+  const session = await sessionFromHeaders(await headers())
+  return { session, readAt: Date.now() }
+}
+
 export default async function Home() {
   // Read on the server: the session cookie is HttpOnly, so the client could not
   // read it even if it wanted to. The result seeds the client cache below.
-  const session = await sessionFromHeaders(await headers())
+  const { session, readAt } = await readSessionForSeed()
 
   return (
     <div className="flex flex-col gap-8">
@@ -34,6 +47,7 @@ export default async function Home() {
             email: session.email,
             expiresAt: session.expiresAt?.toISOString() ?? null,
           }}
+          initialSessionAt={readAt}
         />
       ) : (
         <p className="text-sm text-muted-foreground">

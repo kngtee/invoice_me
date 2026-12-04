@@ -1,13 +1,13 @@
-import { sql } from 'drizzle-orm'
 import { NextResponse } from 'next/server'
-import { getAppDb } from '@/db/client'
+import { pingDatabase } from '@/db/health'
 
 /**
  * Liveness for the deployment, not for the tenant.
  *
  * Runs `select 1` as the app role: if the pool, the TLS settings or the role
  * password are wrong, this fails. It touches no tenant table, so it needs no
- * tenant context and leaks nothing.
+ * tenant context and leaks nothing. The query itself lives in src/db, because
+ * app code is not allowed to reach for the raw client — see eslint.config.mjs.
  */
 
 export const dynamic = 'force-dynamic'
@@ -16,7 +16,7 @@ export async function GET() {
   const startedAt = Date.now()
 
   try {
-    await getAppDb().execute(sql`select 1`)
+    await pingDatabase()
     return NextResponse.json({
       status: 'ok',
       database: { connected: true, latencyMs: Date.now() - startedAt },

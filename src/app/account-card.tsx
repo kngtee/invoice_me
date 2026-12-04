@@ -9,12 +9,18 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
  * Who is signed in, and the way out.
  *
  * The server already knows the answer — it rendered this page with the session —
- * so it passes `initialSession`. TanStack Query then keeps it honest: the same
- * cache entry the sign-out mutation clears, and a place to refetch from if the
- * identity changes without a navigation.
+ * so it passes `initialSession` and the moment it read it. TanStack Query then
+ * keeps it honest: the same cache entry the sign-out mutation clears, and a place
+ * to refetch from if the identity changes without a navigation.
  */
-export default function AccountCard({ initialSession }: { initialSession: SessionView | null }) {
-  const session = useSession(initialSession)
+export default function AccountCard({
+  initialSession,
+  initialSessionAt,
+}: {
+  initialSession: SessionView | null
+  initialSessionAt: number
+}) {
+  const session = useSession(initialSession, initialSessionAt)
   const signOut = useSignOut()
 
   if (!session.data) return null
