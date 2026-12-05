@@ -13,6 +13,9 @@ const endpoints = [
   { path: '/api/tenants/{businessId}/customers', note: 'session → membership → RLS' },
   { path: '/api/tenants/{businessId}/invoices', note: 'GET list, POST a draft' },
   { path: '/api/tenants/{businessId}/invoices/{invoiceId}', note: 'one invoice, its lines and payments' },
+  { path: '/api/tenants/{businessId}/invoices/{invoiceId}/send', note: 'issue a draft: draft → sent' },
+  { path: '/api/tenants/{businessId}/invoices/{invoiceId}/payments', note: 'GET payments, POST cash/transfer' },
+  { path: '/api/tenants/{businessId}/customers', note: 'GET list, POST a customer' },
   { path: '/api/public/invoices/{token}/pay', note: 'start a Paystack checkout' },
   { path: '/api/webhooks/paystack', note: 'signature → verify → settle' },
 ]

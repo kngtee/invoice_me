@@ -19,6 +19,16 @@ import { apiPost } from '@/lib/api'
 interface Props {
   invoice: PublicInvoice
   token: string
+  /**
+   * Paystack sends the browser back with `?reference=`, and the webhook may still be in
+   * flight — hence the "confirming" notice.
+   *
+   * Read on the *server* from `searchParams` and passed down. Reading it from `window`
+   * during render gives empty HTML on the server and populated HTML on the client — a
+   * hydration mismatch — and reading it in an effect is a setState in an effect. A prop
+   * is neither.
+   */
+  returnedReference: string | null
 }
 
 /** Statuses where money can still be taken. Mirrors `CLOSED` in the checkout service. */
@@ -27,17 +37,10 @@ function isPayable(invoice: PublicInvoice): boolean {
   return invoice.total - invoice.amountPaid > 0
 }
 
-/** Paystack sends the browser back with `?reference=` — the webhook may still be in flight. */
-function returnedFromPayment(): string | null {
-  if (typeof window === 'undefined') return null
-  const reference = new URLSearchParams(window.location.search).get('reference')
-  return reference && reference.trim() !== '' ? reference : null
-}
 
-export default function PublicInvoiceView({ invoice, token }: Props) {
+export default function PublicInvoiceView({ invoice, token, returnedReference }: Props) {
   const [email, setEmail] = useState('')
   const [needsEmail, setNeedsEmail] = useState(false)
-  const [returnedReference] = useState(returnedFromPayment)
 
   const pay = useMutation({
     mutationFn: (emailOverride?: string) =>
@@ -210,7 +213,12 @@ export default function PublicInvoiceView({ invoice, token }: Props) {
         <p className="text-body text-ink-muted">
           {invoice.total - invoice.amountPaid <= 0
             ? 'This invoice is paid in full. Thank you.'
-            : 'This invoice is closed and cannot be paid online.'}
+            : invoice.status === 'void'
+              ? 'This invoice was cancelled and cannot be paid.'
+              : // A draft is the business's own working copy — it has not been issued, so
+                // taking money for it would charge someone for numbers that may still
+                // change. Say whose move it is rather than implying the link is broken.
+                'This invoice has not been issued yet, so it cannot be paid. The business needs to send it first.'}
         </p>
       )}
     </div>

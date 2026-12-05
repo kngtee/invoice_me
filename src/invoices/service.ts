@@ -311,6 +311,76 @@ export async function getInvoice(
   })
 }
 
+export type SendErrorCode = 'not_found' | 'void' | 'already_paid' | 'nothing_to_bill'
+
+export class SendError extends Error {
+  constructor(
+    readonly code: SendErrorCode,
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+    this.name = 'SendError'
+  }
+}
+
+/**
+ * Issues an invoice: `draft` → `sent`.
+ *
+ * This transition is what makes an invoice payable. A draft is the business's own
+ * working copy — its numbers may still be wrong, and a customer who opened the link
+ * before it was issued should not have been able to pay it — so the public page refuses
+ * to take money for one. Nothing moves a draft to `sent` on its own, which means without
+ * this function no invoice can ever be paid.
+ *
+ * There is no email here on purpose. Sending is an assertion — "these numbers are final"
+ * — and how the link reaches the customer (WhatsApp, email, printed) is the business's
+ * business. Recording `sent_at` is what the timeline and the `viewed` transition read.
+ *
+ * Idempotent: calling it on an invoice that is already sent, viewed or part-paid leaves
+ * the status alone and only refreshes `sent_at` if it was never set.
+ */
+export async function markInvoiceSent(businessId: string, invoiceId: string): Promise<void> {
+  await withTenant(businessId, async (tx) => {
+    const [invoice] = await tx
+      .select({
+        status: invoices.status,
+        total: invoices.total,
+        sentAt: invoices.sentAt,
+      })
+      .from(invoices)
+      .where(and(eq(invoices.businessId, businessId), eq(invoices.id, invoiceId)))
+      .limit(1)
+      .for('update')
+
+    if (!invoice) {
+      throw new SendError('not_found', 'No such invoice.', 404)
+    }
+    if (invoice.status === 'void') {
+      throw new SendError('void', 'This invoice was voided and cannot be sent.', 409)
+    }
+    if (invoice.total <= 0) {
+      // A zero invoice is almost always a draft saved before the prices were filled in;
+      // issuing it would send a customer a demand for nothing.
+      throw new SendError('nothing_to_bill', 'Add line items before sending this invoice.', 409)
+    }
+
+    await tx
+      .update(invoices)
+      .set({
+        status:
+          invoice.status === 'draft'
+            ? 'sent'
+            : // Anything past `draft` keeps its status: a paid invoice that is re-sent is
+              // still paid, and re-issuing must not reset that.
+              invoice.status,
+        sentAt: invoice.sentAt ?? new Date(),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(invoices.businessId, businessId), eq(invoices.id, invoiceId)))
+  })
+}
+
 /** Drizzle wraps driver errors; the constraint name is on the cause chain. */
 function errorText(error: unknown): string {
   const parts: string[] = []

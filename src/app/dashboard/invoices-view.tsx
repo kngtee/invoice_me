@@ -101,6 +101,9 @@ export default function InvoicesView() {
    */
   const [openInvoiceId, setOpenInvoiceId] = useState<string | null>(null)
 
+  /** The "New customer" panel under the customer picker. */
+  const [addingCustomer, setAddingCustomer] = useState(false)
+
   const workspace = useQuery<{ workspace: Workspace | null }>({
     queryKey: ['workspace'],
     queryFn: () => apiGet('/api/me/workspace'),
@@ -177,6 +180,9 @@ export default function InvoicesView() {
   const current = workspace.data.workspace
   const canWrite = WRITING_ROLES.has(current.role)
   const total = previewTotal(lines)
+  // Open the form unprompted when there is nothing to pick from: an empty dropdown with
+  // no form is a dead end, and that is the state every new business starts in.
+  const showCustomerForm = addingCustomer || (customers.data?.customers.length ?? 0) === 0
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -225,6 +231,11 @@ export default function InvoicesView() {
                   </option>
                 ))}
               </select>
+              {customers.data?.customers.length === 0 ? (
+                <span className="text-time text-ink-muted">
+                  No customers yet — add one below to start invoicing.
+                </span>
+              ) : null}
             </label>
 
             <label className="flex flex-col gap-2">
@@ -237,6 +248,27 @@ export default function InvoicesView() {
               />
             </label>
           </div>
+
+          {showCustomerForm ? (
+            <NewCustomerForm
+              businessId={businessId ?? ''}
+              onCreated={(customer) => {
+                setCustomerId(customer.id)
+                setAddingCustomer(false)
+                return queryClient.invalidateQueries({ queryKey: ['customers', businessId] })
+              }}
+            />
+          ) : (
+            <div>
+              <button
+                type="button"
+                className="oc-btn oc-btn--outline"
+                onClick={() => setAddingCustomer(true)}
+              >
+                New customer
+              </button>
+            </div>
+          )}
 
           <div className="flex flex-col gap-3">
             {lines.map((line, index) => (
@@ -386,6 +418,160 @@ export default function InvoicesView() {
 }
 
 /**
+ * "Send this invoice" — the one action standing between a draft and a payment.
+ *
+ * A draft is not payable on purpose: its numbers may still be wrong. Until it is sent,
+ * the link on this panel opens a page that refuses to take money, which reads as a bug
+ * to whoever tries it. The button says so plainly rather than leaving them to guess.
+ */
+function SendInvoice({
+  businessId,
+  invoiceId,
+  onSent,
+}: {
+  businessId: string
+  invoiceId: string
+  onSent: () => void
+}) {
+  const send = useMutation({
+    mutationFn: () =>
+      apiPost(`/api/tenants/${businessId}/invoices/${invoiceId}/send`, {}),
+    onSuccess: () => onSent(),
+  })
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-2 border-hairline bg-paper px-3 py-2">
+      <span className="text-small">
+        This is a <strong>draft</strong> — the link cannot be paid until you send it.
+      </span>
+      <button
+        type="button"
+        className="oc-btn"
+        disabled={send.isPending}
+        onClick={() => send.mutate()}
+      >
+        {send.isPending ? 'Sending…' : 'Send invoice'}
+      </button>
+      {send.isError ? (
+        <span className="text-time text-ink-muted">{send.error.message}</span>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * Adding the person an invoice is addressed to, inline.
+ *
+ * A modal or a separate page would be the usual shape, but a business's first invoice is
+ * blocked on this: it should not cost a navigation. The new customer is selected
+ * straight away, because the only reason to add one while the invoice form is open is
+ * to bill them.
+ */
+function NewCustomerForm({
+  businessId,
+  onCreated,
+}: {
+  businessId: string
+  onCreated: (customer: Customer) => Promise<unknown>
+}) {
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
+
+  const create = useMutation({
+    mutationFn: () =>
+      apiPost<{ customer: Customer }>(`/api/tenants/${businessId}/customers`, {
+        name,
+        email: email.trim() === '' ? null : email.trim(),
+        phone: phone.trim() === '' ? null : phone.trim(),
+      }),
+    onSuccess: (response) => {
+      setName('')
+      setEmail('')
+      setPhone('')
+      return onCreated(response.customer)
+    },
+  })
+
+  return (
+    // A div, not a form: this panel renders inside the invoice form, and HTML forbids a
+    // form inside a form — the browser would reparent it and hydration would fail. Enter
+    // is handled on the fields instead, so the keyboard flow is unchanged.
+    <div
+      className="flex flex-col gap-3 border-2 border-hairline bg-paper p-4"
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && !create.isPending) {
+          event.preventDefault()
+          create.mutate()
+        }
+      }}
+    >
+      <span className="text-eyebrow uppercase text-ink-muted">New customer</span>
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <label className="flex flex-col gap-1">
+          <span className="text-time text-ink-muted">Name</span>
+          <input
+            required
+            maxLength={200}
+            autoFocus
+            placeholder="Ada Obi"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            className="border-2 border-hairline bg-surface px-2 py-2 text-small focus:outline-2 focus:outline-focus"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1">
+          <span className="text-time text-ink-muted">Email (optional)</span>
+          <input
+            type="email"
+            maxLength={320}
+            placeholder="ada@example.com"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            className="border-2 border-hairline bg-surface px-2 py-2 text-small focus:outline-2 focus:outline-focus"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1">
+          <span className="text-time text-ink-muted">Phone (optional)</span>
+          <input
+            maxLength={32}
+            placeholder="0803 000 0000"
+            value={phone}
+            onChange={(event) => setPhone(event.target.value)}
+            className="border-2 border-hairline bg-surface px-2 py-2 text-small focus:outline-2 focus:outline-focus"
+          />
+        </label>
+      </div>
+
+      <span className="text-time text-ink-muted">
+        An email is what lets them pay by card: Paystack sends the receipt to it.
+      </span>
+
+      {create.isError ? (
+        <Alert variant="destructive">
+          <AlertTitle>Could not add the customer</AlertTitle>
+          <AlertDescription>{create.error.message}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <div>
+        <button
+          type="button"
+          className="oc-btn oc-btn--outline"
+          disabled={create.isPending}
+          onClick={() => create.mutate()}
+        >
+          {create.isPending ? 'Adding…' : 'Add customer'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/**
  * The expanded row: the share link, the lines, and the money that has arrived.
  *
  * The link is the whole reason this panel exists. It is the invoice's `publicToken`
@@ -468,6 +654,13 @@ function InvoicePanelBody({
     <div className="flex flex-col gap-5 py-2">
       <div className="flex flex-col gap-2">
         <span className="text-eyebrow uppercase text-ink-muted">Payment link</span>
+        {detail.status === 'draft' ? (
+          <SendInvoice
+            businessId={businessId}
+            invoiceId={detail.id}
+            onSent={onRecorded}
+          />
+        ) : null}
         <div className="flex flex-wrap items-center gap-2">
           <code className="min-w-0 flex-1 truncate border-2 border-hairline bg-paper px-3 py-2 font-mono text-time">
             {link}

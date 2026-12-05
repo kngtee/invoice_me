@@ -21,8 +21,10 @@ export const metadata: Metadata = {
 
 export default async function PublicInvoicePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ token: string }>
+  searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
   const { token } = await params
   const view = await viewPublicInvoice(token)
@@ -43,5 +45,17 @@ export default async function PublicInvoicePage({
   // invoice they were sent.
   await markInvoiceViewed(view.businessId, token).catch(() => undefined)
 
-  return <PublicInvoiceView invoice={view.invoice} token={token} />
+  // Paystack appends `?reference=…` on the way back. Resolved here, on the server, so the
+  // client gets it as a prop and the first render matches the HTML that was sent.
+  const query = await searchParams
+  const raw = query.reference
+  const reference = Array.isArray(raw) ? raw[0] : raw
+
+  return (
+    <PublicInvoiceView
+      invoice={view.invoice}
+      token={token}
+      returnedReference={reference && reference.trim() !== '' ? reference : null}
+    />
+  )
 }
