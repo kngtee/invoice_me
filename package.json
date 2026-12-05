@@ -20,7 +20,6 @@
     "db:check:live": "tsx scripts/db-check.ts --db",
     "db:prove": "tsx scripts/db-proof.ts",
     "auth:e2e": "tsx scripts/auth-e2e.ts",
-    "auth:policy": "tsx scripts/auth-policy.ts",
     "admin:create": "tsx scripts/admin-create.ts",
     "db:setup": "npm run db:roles && npm run db:migrate && npm run db:rls:apply"
   },

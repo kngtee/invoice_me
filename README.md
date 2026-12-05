@@ -37,7 +37,6 @@ exist.
 | `npm run db:check` | — | Static: schema ↔ registry. No database needed. CI-safe. |
 | `npm run db:check:live` | owner | Live: `pg_class`, `pg_policies`, role flags |
 | `npm run db:prove` | app + platform | Live: provisions two tenants, proves cross-tenant reads return nothing |
-| `npm run auth:policy` | Neon Management API | Reads whether the auth service accepts public sign-up; `-- --disable-sign-up` changes it |
 
 ### How the connection strings resolve
 
@@ -84,6 +83,7 @@ npm test           # vitest, no database or network needed
 | `/api/auth/session` | Who the current credential belongs to |
 | `/api/health` | Pool and app-role credentials work (`select 1`, no tenant table) |
 | `/api/tenants/{businessId}/customers` | session → membership → `withTenant()` → RLS |
+| `/api/tenants/{businessId}/members` | `GET` the member list, `POST` invite a colleague into the tenant (owner/admin only) |
 | `/admin` | Platform console: tenant list, invite form, suspend/activate |
 | `/api/admin/businesses` | `GET` list + audit strip, `POST` create a tenant by invitation |
 | `/api/admin/businesses/{businessId}` | `PATCH` status; always writes `admin_access_log` |
@@ -147,12 +147,33 @@ re-signed-up: the route signs that account in with the password just typed and c
 with it, so reopening the link is the recovery path. The invited address must match —
 the link decides who is admitted, not the form.
 
+### Adding your own staff
+
+The same `/invite/{token}` link serves a second, smaller path: an owner or admin of an
+existing tenant inviting a colleague into it. `POST /api/tenants/{businessId}/members`
+takes `{ email, role }` and runs `inviteToTenant`, which writes the invitation inside
+`withTenant` — no platform role, no new tenant, no audit row. The caller's authority is
+their membership, and the role they may grant is capped below `owner`: changing owners is
+a transfer, and `memberships_one_owner_uq` would refuse a second one anyway.
+
+| Who calls it | Result |
+|---|---|
+| owner or admin | `201`, invitation emailed; the claim is the same one described above |
+| accountant, member, viewer | `403` — the role is checked before the service runs |
+| a non-member | `403`, from the same membership lookup the customers route uses |
+| role `owner` | `400` |
+| an address already invited to this tenant | `409` (`invitations_open_uq`), so a resend is a decision, not a double-send |
+
+The member list is built from `memberships` only. `users` is an identity table scoped by
+`user_self`, so a join to it inside a tenant context resolves the caller and nobody else —
+every other member's name would come back null. The full roster with names is the
+platform console's job, which reads across tenants deliberately.
+
 ### Sign-up is closed at the session, not at the auth service
 
 Neon Auth accepts `POST /sign-up/email` from anyone. There is no switch in the console
-or the docs, but the Management API does have one — `disable_sign_up`, read and written
-by `npm run auth:policy`. It cannot be used, and the reason is worth knowing before
-someone reaches for it:
+or the docs, but the Management API does have one — `disable_sign_up`. It cannot be
+used, and the reason is worth knowing before someone reaches for it:
 
 | Probe against the live API (2026-12-05) | Result |
 |---|---|
@@ -164,9 +185,9 @@ someone reaches for it:
 
 The auth service's own sign-up is therefore the only thing that ever gives an invitee a
 password. Turning it off locks out every future invitee permanently, and the accounts
-the management API creates can never sign in. The switch stays documented and reachable
-(`npm run auth:policy -- --disable-sign-up`) for the day a password path exists; it is
-not a fix to apply today.
+the management API creates can never sign in. The switch is not a fix to apply, and no
+code is built around it — the probes above are recorded here so the next attempt starts
+from evidence rather than another console tour.
 
 So accounts can be created without an invitation — and they are useless:
 
@@ -519,6 +540,12 @@ Deliberate, and each has a defined next step:
 - **Listing a user's businesses** (US-17, tenant switcher) needs the membership lookup
   to run under the user's own context. `app.user_id` now exists (`withUser`), so what
   remains is a membership-read policy clause and the UI. MVP is one business per user.
+- **No platform-side billing.** `plan_tier`, `subscriptions` and `businesses.trial_ends_at`
+  exist in the schema, and `suspended_billing` is settable from the console, but nothing
+  computes a charge or calls an issuer. The console's suspend/activate is the whole
+  control surface today.
+- **No tenant members UI.** `POST /api/tenants/{businessId}/members` works, but nothing
+  in the app calls it yet.
 - **No tenant-scoped restore.** Backups are whole-database. Accepted trade-off of
   pooling (PRD §13).
 - **`businesses.logo_file_id` has no FK** — it would be circular with `files`.
