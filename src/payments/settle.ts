@@ -1,6 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm'
-import { businesses, invoices, paymentIntents, payments } from '../db/schema'
+import { and, eq } from 'drizzle-orm'
+import { businesses, paymentIntents, payments } from '../db/schema'
 import { resolveBusinessIdByPaymentReference, withTenant } from '../db/tenant/client'
+import { recomputeInvoiceAmountPaid } from './amounts'
 import { verifyTransaction, type VerifiedTransaction } from './paystack'
 
 /**
@@ -137,41 +138,12 @@ export async function settleVerifiedTransaction(
       .set({ status: 'succeeded' })
       .where(and(eq(paymentIntents.businessId, businessId), eq(paymentIntents.id, intent.id)))
 
-    // `amount_paid` is the sum of succeeded payments, recomputed rather than
-    // incremented: an increment that runs twice is a wrong balance that nothing
-    // notices, and this cannot drift.
-    const [totals] = await tx
-      .select({
-        paid: sql<number>`coalesce(sum(${payments.amount}), 0)::bigint`,
-      })
-      .from(payments)
-      .where(
-        and(
-          eq(payments.businessId, businessId),
-          eq(payments.invoiceId, intent.invoiceId),
-          eq(payments.status, 'succeeded'),
-        ),
-      )
-
-    const [invoice] = await tx
-      .select({ total: invoices.total })
-      .from(invoices)
-      .where(and(eq(invoices.businessId, businessId), eq(invoices.id, intent.invoiceId)))
-      .limit(1)
-
-    if (!invoice) {
+    // Shared with the manual-payment path: recomputes the sum of succeeded payments
+    // rather than incrementing, so a redelivered event cannot move the balance.
+    const balance = await recomputeInvoiceAmountPaid(tx, businessId, intent.invoiceId)
+    if (!balance) {
       return { outcome: 'unresolved' as const, businessId, reason: 'invoice is gone' }
     }
-
-    const paid = Number(totals?.paid ?? 0)
-    await tx
-      .update(invoices)
-      .set({
-        amountPaid: paid,
-        status: paid >= invoice.total ? 'paid' : 'partially_paid',
-        updatedAt: new Date(),
-      })
-      .where(and(eq(invoices.businessId, businessId), eq(invoices.id, intent.invoiceId)))
 
     return { outcome: 'credited', businessId, invoiceId: intent.invoiceId }
   })

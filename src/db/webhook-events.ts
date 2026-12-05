@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, asc, eq, isNull } from 'drizzle-orm'
 import { getPlatformDb } from './client'
 import { webhookEvents } from './schema'
 
@@ -47,6 +47,36 @@ export async function recordWebhookEvent(input: WebhookEventInput): Promise<bool
     .returning({ id: webhookEvents.id })
 
   return inserted.length > 0
+}
+
+/**
+ * Events that were recorded but never finished processing, oldest first.
+ *
+ * A row is left unprocessed when our side failed — the provider's verify call timed out,
+ * the database refused the update. Those are the events that may describe money we have
+ * not recorded, which is the only failure in this system that costs a customer a
+ * payment. Reconciliation reads them (see `src/payments/reconcile.ts`) and replays them
+ * through the same settle path the webhook uses, so a fix is retried rather than re-made
+ * by hand.
+ *
+ * The partial index `webhook_events_unprocessed_idx` is what this query rides on.
+ */
+export async function listUnprocessedWebhookEvents(
+  limit = 100,
+): Promise<Array<{ eventId: string; type: string; payload: Record<string, unknown>; receivedAt: Date }>> {
+  const rows = await getPlatformDb()
+    .select({
+      eventId: webhookEvents.eventId,
+      type: webhookEvents.type,
+      payload: webhookEvents.payload,
+      receivedAt: webhookEvents.receivedAt,
+    })
+    .from(webhookEvents)
+    .where(and(eq(webhookEvents.provider, 'paystack'), isNull(webhookEvents.processedAt)))
+    .orderBy(asc(webhookEvents.receivedAt))
+    .limit(limit)
+
+  return rows.map((row) => ({ ...row, payload: row.payload as Record<string, unknown> }))
 }
 
 /**

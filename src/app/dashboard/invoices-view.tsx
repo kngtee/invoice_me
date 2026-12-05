@@ -365,6 +365,14 @@ export default function InvoicesView() {
                       payments={detail.data?.payments ?? []}
                       isPending={detail.isPending}
                       error={detail.error instanceof Error ? detail.error.message : null}
+                      canRecordPayment={canWrite}
+                      businessId={current.businessId}
+                      onRecorded={() => {
+                        void queryClient.invalidateQueries({
+                          queryKey: ['invoice', businessId, invoice.id],
+                        })
+                        void queryClient.invalidateQueries({ queryKey: ['invoices', businessId] })
+                      }}
                     />
                   </div>
                 ) : null}
@@ -389,11 +397,17 @@ function InvoicePanel({
   payments,
   isPending,
   error,
+  canRecordPayment,
+  businessId,
+  onRecorded,
 }: {
   detail: InvoiceDetail | null
   payments: InvoicePayment[]
   isPending: boolean
   error: string | null
+  canRecordPayment: boolean
+  businessId: string
+  onRecorded: () => void
 }) {
   const [copied, setCopied] = useState(false)
 
@@ -407,6 +421,9 @@ function InvoicePanel({
       payments={payments}
       copied={copied}
       setCopied={setCopied}
+      canRecordPayment={canRecordPayment}
+      businessId={businessId}
+      onRecorded={onRecorded}
     />
   )
 }
@@ -421,11 +438,17 @@ function InvoicePanelBody({
   payments,
   copied,
   setCopied,
+  canRecordPayment,
+  businessId,
+  onRecorded,
 }: {
   detail: InvoiceDetail
   payments: InvoicePayment[]
   copied: boolean
   setCopied: (value: boolean) => void
+  canRecordPayment: boolean
+  businessId: string
+  onRecorded: () => void
 }) {
   const link = `${window.location.origin}/i/${detail.publicToken}`
   const outstanding = Math.max(detail.total - detail.amountPaid, 0)
@@ -508,6 +531,124 @@ function InvoicePanelBody({
           </ul>
         )}
       </div>
+
+      {canRecordPayment && outstanding > 0 ? (
+        <ManualPaymentForm
+          businessId={businessId}
+          invoiceId={detail.id}
+          currency={detail.currency}
+          outstanding={outstanding}
+          onRecorded={onRecorded}
+        />
+      ) : null}
     </div>
+  )
+}
+
+/**
+ * The form for money that did not come through Paystack: cash at the counter, or a
+ * transfer the customer made straight to the business's account.
+ *
+ * The amount is typed in naira and sent in kobo, and the server refuses anything above
+ * the outstanding balance — so the number here is a convenience, not the check.
+ */
+function ManualPaymentForm({
+  businessId,
+  invoiceId,
+  currency,
+  outstanding,
+  onRecorded,
+}: {
+  businessId: string
+  invoiceId: string
+  currency: string
+  outstanding: number
+  onRecorded: () => void
+}) {
+  const [method, setMethod] = useState<'cash' | 'transfer'>('transfer')
+  const [amount, setAmount] = useState('')
+  const [note, setNote] = useState('')
+
+  const record = useMutation({
+    mutationFn: () =>
+      apiPost(`/api/tenants/${businessId}/invoices/${invoiceId}/payments`, {
+        method,
+        amountKobo: nairaToKobo(amount),
+        note: note.trim() === '' ? null : note.trim(),
+      }),
+    onSuccess: () => {
+      setAmount('')
+      setNote('')
+      onRecorded()
+    },
+  })
+
+  return (
+    <form
+      className="flex flex-col gap-3 border-2 border-hairline p-4"
+      onSubmit={(event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault()
+        record.mutate()
+      }}
+    >
+      <span className="text-eyebrow uppercase text-ink-muted">Record a payment</span>
+
+      <div className="grid gap-3 sm:grid-cols-[8rem_10rem_1fr]">
+        <label className="flex flex-col gap-1">
+          <span className="text-time text-ink-muted">Method</span>
+          <select
+            value={method}
+            onChange={(event) => setMethod(event.target.value === 'cash' ? 'cash' : 'transfer')}
+            className="border-2 border-hairline bg-paper px-2 py-2 text-small focus:outline-2 focus:outline-focus"
+          >
+            <option value="transfer">Transfer</option>
+            <option value="cash">Cash</option>
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1">
+          <span className="text-time text-ink-muted">Amount ({currency})</span>
+          <input
+            required
+            inputMode="decimal"
+            placeholder={(outstanding / 100).toFixed(2)}
+            value={amount}
+            onChange={(event) => setAmount(event.target.value)}
+            className="border-2 border-hairline bg-paper px-2 py-2 font-mono text-small focus:outline-2 focus:outline-focus"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1">
+          <span className="text-time text-ink-muted">Note (optional)</span>
+          <input
+            value={note}
+            maxLength={200}
+            placeholder="Teller slip 4471"
+            onChange={(event) => setNote(event.target.value)}
+            className="border-2 border-hairline bg-paper px-2 py-2 text-small focus:outline-2 focus:outline-focus"
+          />
+        </label>
+      </div>
+
+      {record.isError ? (
+        <Alert variant="destructive">
+          <AlertTitle>Could not record the payment</AlertTitle>
+          <AlertDescription>{record.error.message}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <div className="flex items-center gap-3">
+        <button type="submit" className="oc-btn oc-btn--outline" disabled={record.isPending}>
+          {record.isPending ? 'Recording…' : 'Record payment'}
+        </button>
+        <button
+          type="button"
+          className="oc-btn oc-btn--outline"
+          onClick={() => setAmount((outstanding / 100).toFixed(2))}
+        >
+          Fill balance
+        </button>
+      </div>
+    </form>
   )
 }
