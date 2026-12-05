@@ -37,6 +37,7 @@ exist.
 | `npm run db:check` | — | Static: schema ↔ registry. No database needed. CI-safe. |
 | `npm run db:check:live` | owner | Live: `pg_class`, `pg_policies`, role flags |
 | `npm run db:prove` | app + platform | Live: provisions two tenants, proves cross-tenant reads return nothing |
+| `npm run auth:policy` | Neon Management API | Reads whether the auth service accepts public sign-up; `-- --disable-sign-up` changes it |
 
 ### How the connection strings resolve
 
@@ -148,9 +149,26 @@ the link decides who is admitted, not the form.
 
 ### Sign-up is closed at the session, not at the auth service
 
-Neon Auth accepts `POST /sign-up/email` from anyone and exposes no switch to turn it
-off (nothing in the console's Auth settings, nothing in the docs). So accounts can be
-created without an invitation — and they are useless:
+Neon Auth accepts `POST /sign-up/email` from anyone. There is no switch in the console
+or the docs, but the Management API does have one — `disable_sign_up`, read and written
+by `npm run auth:policy`. It cannot be used, and the reason is worth knowing before
+someone reaches for it:
+
+| Probe against the live API (2026-12-05) | Result |
+|---|---|
+| `POST /auth/users` `{email, name}` | `201` — an account with no credential |
+| the same call with a one-character `password`, and with a made-up field | `201` both times — the body is not validated beyond `email`, so `password` is ignored |
+| `GET`/`PATCH /auth/users/{id}` | `405` |
+| `POST`/`PUT /auth/users/{id}/password` | `404` |
+| `GET /auth/users` | `405` — accounts cannot be listed, so stray ones cannot be swept |
+
+The auth service's own sign-up is therefore the only thing that ever gives an invitee a
+password. Turning it off locks out every future invitee permanently, and the accounts
+the management API creates can never sign in. The switch stays documented and reachable
+(`npm run auth:policy -- --disable-sign-up`) for the day a password path exists; it is
+not a fix to apply today.
+
+So accounts can be created without an invitation — and they are useless:
 
 | Attempt with an uninvited account | Result |
 |---|---|
@@ -161,7 +179,11 @@ created without an invitation — and they are useless:
 That is the whole enforcement, and it is honest because nothing else can mint a
 membership: only `/api/invitations/{token}` writes one, and it signs the invitee in
 itself. The residual risk is account rows at the auth service, not access to data —
-`npm run db:prove` asserts an uninvited account owns zero memberships.
+`npm run db:prove` asserts an uninvited account owns zero memberships. The one real
+consequence is squatting: an uninvited account holding an address you later invite
+makes the invitee's first visit fail on the password, so they sign in rather than
+sign up. An invitation to an address that already has an account is handled, not
+refused.
 
 ## Auth and sessions
 
@@ -489,8 +511,9 @@ table carrying `business_id` that nothing knows about.
 Deliberate, and each has a defined next step:
 
 - **No sign-up, password reset, or email verification UI.** Sign-in only. Accounts are
-  created by the auth service (`POST /sign-up/email`) or in the Neon console; on a
-  development branch sign-up is open, which is how `auth:e2e` gets an account.
+  created by the auth service (`POST /sign-up/email`) or from an invitation; on a
+  development branch sign-up is open, which is how `auth:e2e` gets an account and how
+  `npm run auth:policy` reports it.
 - **Session revocation is only as immediate as the next request.** Deliberate: no
   cache. See [Auth and sessions](#auth-and-sessions).
 - **Listing a user's businesses** (US-17, tenant switcher) needs the membership lookup

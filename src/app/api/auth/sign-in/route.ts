@@ -98,12 +98,14 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     // The access gate, and the reason it lives here rather than in the auth service.
     //
-    // Neon Auth accepts `POST /sign-up/email` from anyone and exposes no switch to
-    // close it, so accounts can be created without an invitation. What creates a
-    // *workspace* is only ever an invitation claim. An account with neither a
-    // membership nor a platform grant therefore gets no session: it exists at the
-    // auth service and is useless here, which is the closest thing to "no public
-    // sign-up" we can enforce alone.
+    // Neon Auth accepts `POST /sign-up/email` from anyone. Its Management API does
+    // have a switch to close it (`disable_sign_up`, see src/auth/neon-management.ts),
+    // but it cannot be used: the management API can create an account with no
+    // password and has no route to set one afterwards, so sign-up is the only path
+    // that ever gives an invitee a credential. With it off, nobody new can ever sign
+    // in. So an account can be created without an invitation and this route is what
+    // makes it useless: what creates a *workspace* is only ever an invitation claim,
+    // and an account with neither a membership nor a platform grant gets no session.
     //
     // Not a dead end for real invitees: `/api/invitations/[token]` signs the invitee
     // in itself once the claim succeeds, so an account stranded by a failed claim is

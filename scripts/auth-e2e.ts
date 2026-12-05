@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { eq, inArray } from 'drizzle-orm'
 import { neonAuthConfig } from '../src/auth/config'
-import { SESSION_COOKIE, findSessionCookie, getSessionCookieName } from '../src/auth/cookies'
+import { SESSION_COOKIE, getSessionCookieName } from '../src/auth/cookies'
+import { deleteAuthUser } from '../src/auth/neon-management'
 import { loadEnvFile } from '../src/db/env'
 import { businesses, memberships, users } from '../src/db/schema'
 import { withPlatform } from '../src/db/tenant/client'
@@ -341,9 +342,8 @@ try {
 } catch (error) {
   fail(`unexpected error: ${(error as Error).message}`)
 } finally {
-  // Cleanup: tenant data and the local user row through the platform role, then a
-  // fresh session only so the auth account can be deleted too (delete-user needs
-  // the account's own credentials).
+  // Cleanup: tenant data and the local user row through the platform role, then the
+  // auth account through the Management API.
   try {
     if (authUserId) {
       await withPlatform(async (tx) => {
@@ -360,39 +360,19 @@ try {
     fail(`cleanup failed: ${(error as Error).message}`)
   }
 
+  // The auth service has no delete-user route of its own — it answers 404 — so the
+  // account is removed through the Management API instead. That call is what makes
+  // this script leave nothing behind, and it is why an e2e run can be repeated with
+  // a fresh address each time without the branch slowly filling with test accounts.
   try {
-    const again = await fetch(`${AUTH.baseUrl}/sign-in/email`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', origin: APP_URL },
-      body: JSON.stringify({ email, password }),
-      redirect: 'error',
-    })
-    const fresh = findSessionCookie(freshCookieHeaders(again))
-    if (!fresh) {
-      note(`could not sign in again, so ${email} stays behind; remove it in the Neon console`)
-    } else {
-      const deleted = await fetch(`${AUTH.baseUrl}/delete-user`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          cookie: `${fresh.name}=${fresh.value}`,
-          origin: APP_URL,
-        },
-        body: JSON.stringify({ password }),
-        redirect: 'error',
-      })
-      if (deleted.ok) {
-        ok('deleted the auth account')
-      } else if (deleted.status === 404) {
-        // Managed Neon Auth does not expose delete-user. Not a defect in this repo,
-        // so it is reported and left alone rather than failing the run.
-        note(`auth service has no delete-user endpoint; remove ${email} in the Neon console`)
-      } else {
-        note(`auth account ${email} not deleted (HTTP ${deleted.status}); remove it by hand`)
-      }
+    if (authUserId) {
+      await deleteAuthUser(authUserId)
+      ok('deleted the auth account')
     }
   } catch (error) {
-    note(`auth account cleanup skipped: ${(error as Error).message}`)
+    // Not a failure of what the script proves: the session path already passed, and
+    // a stray test account is litter, not a defect. Reported and left alone.
+    note(`auth account ${email} not deleted: ${(error as Error).message}`)
   }
 
   console.log('')
@@ -406,12 +386,4 @@ try {
 
   const { closeDbPools } = await import('../src/db/client')
   await closeDbPools()
-}
-
-/** Headers from a Response, tolerant of older runtimes without getSetCookie. */
-function freshCookieHeaders(response: Response): string[] {
-  const withGetter = response.headers as Headers & { getSetCookie?: () => string[] }
-  if (typeof withGetter.getSetCookie === 'function') return withGetter.getSetCookie()
-  const combined = response.headers.get('set-cookie')
-  return combined ? [combined] : []
 }
