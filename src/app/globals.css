@@ -1,59 +1,262 @@
 @import "tailwindcss";
 
 /*
- * Design tokens.
+ * Owlcrest Style for Tailwind CSS v4 — project/tokens.json of the "Owlcrest Style"
+ * design system, kept as published.
  *
- * shadcn's convention: semantic variables here, mapped into Tailwind's colour
- * utilities in the @theme block below, so components say `bg-primary` and never a
- * hex value. Dark mode follows the OS — there is no theme toggle yet, so a media
- * query does the job a `.dark` class would.
+ * Two layers live in this file, and the order matters:
+ *
+ *   1. Owlcrest: raw tokens that swap per theme, the `@theme` that turns them into
+ *      utilities (bg-yellow, text-ink, font-display, shadow-hard), and its `.oc-*`
+ *      components.
+ *   2. A bridge, at the bottom, that re-points shadcn's semantic variables
+ *      (--background, --primary, --border …) at Owlcrest's tokens.
+ *
+ * The bridge is why the components in src/components/ui need no edits: they still
+ * say `bg-background` and `text-muted-foreground`, and those now resolve to paper
+ * and ink-muted. New markup should use Owlcrest's own names.
+ *
+ * Dark theme: `class="dark"`, `data-theme="dark"`, or the OS setting — the media
+ * query at the end exists because this app has no theme toggle yet, so following
+ * the OS is the only honest behaviour.
  */
-:root {
-  --radius: 0.625rem;
 
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.21 0.01 264);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.21 0.01 264);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.21 0.01 264);
-  --primary: oklch(0.55 0.19 256);
-  --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.968 0.003 264);
-  --secondary-foreground: oklch(0.32 0.01 264);
-  --muted: oklch(0.968 0.003 264);
-  --muted-foreground: oklch(0.52 0.012 264);
-  --accent: oklch(0.96 0.006 264);
-  --accent-foreground: oklch(0.32 0.01 264);
-  --destructive: oklch(0.577 0.215 27.3);
-  --destructive-foreground: oklch(0.99 0 0);
-  --border: oklch(0.923 0.004 264);
-  --input: oklch(0.923 0.004 264);
-  --ring: oklch(0.55 0.19 256);
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+/* ---- Raw tokens: these swap per theme ---- */
+:root {
+  --oc-paper: #f8f5ee;
+  --oc-surface: #ffffff;
+  --oc-ink: #111111;
+  --oc-ink-muted: #4a4740;
+  --oc-hairline: #111111;
+  --oc-on-ink: #ffffff;
+  --oc-yellow: #fdc52f;
+  --oc-yellow-soft: #fff1c2;
+  --oc-blue: #2547db;
+  --oc-blue-text: #2547db;
+  --oc-red: #d9381e;
+  --oc-green: #137a43;
+  --oc-teal: #0f7f86;
+  --oc-pink: #f39cc0;
+  --oc-orange: #f5872a;
+  --oc-violet: #7457f0;
+  --oc-focus: #2547db;
+  --oc-shadow: #111111;
+}
+.dark,
+[data-theme="dark"] {
+  --oc-paper: #15130f;
+  --oc-surface: #211e18;
+  --oc-ink: #f6f1e6;
+  --oc-ink-muted: #bdb6a8;
+  --oc-hairline: #f6f1e6;
+  --oc-on-ink: #111111;
+  --oc-yellow-soft: #3a3016;
+  --oc-blue-text: #8ea2ff;
+  --oc-focus: #fdc52f;
+  --oc-shadow: #fdc52f;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: oklch(0.16 0.006 264);
-    --foreground: oklch(0.93 0.004 264);
-    --card: oklch(0.2 0.007 264);
-    --card-foreground: oklch(0.93 0.004 264);
-    --popover: oklch(0.2 0.007 264);
-    --popover-foreground: oklch(0.93 0.004 264);
-    --primary: oklch(0.7 0.14 256);
-    --primary-foreground: oklch(0.17 0.01 264);
-    --secondary: oklch(0.27 0.008 264);
-    --secondary-foreground: oklch(0.93 0.004 264);
-    --muted: oklch(0.27 0.008 264);
-    --muted-foreground: oklch(0.7 0.012 264);
-    --accent: oklch(0.29 0.01 264);
-    --accent-foreground: oklch(0.93 0.004 264);
-    --destructive: oklch(0.66 0.19 25);
-    --destructive-foreground: oklch(0.15 0.01 264);
-    --border: oklch(1 0 0 / 12%);
-    --input: oklch(1 0 0 / 16%);
-    --ring: oklch(0.7 0.14 256);
+/* ---- Theme: generates the utilities ---- */
+@theme inline {
+  --color-paper: var(--oc-paper);
+  --color-surface: var(--oc-surface);
+  --color-ink: var(--oc-ink);
+  --color-ink-muted: var(--oc-ink-muted);
+  --color-ink-fixed: #111111;
+  --color-hairline: var(--oc-hairline);
+  --color-on-ink: var(--oc-on-ink);
+  --color-yellow: var(--oc-yellow);
+  --color-yellow-soft: var(--oc-yellow-soft);
+  --color-blue: var(--oc-blue);
+  --color-blue-text: var(--oc-blue-text);
+  --color-red: var(--oc-red);
+  --color-green: var(--oc-green);
+  --color-teal: var(--oc-teal);
+  --color-pink: var(--oc-pink);
+  --color-orange: var(--oc-orange);
+  --color-violet: var(--oc-violet);
+  --color-focus: var(--oc-focus);
+
+  --font-display: var(--font-inter-tight), "Inter Tight", "Inter", system-ui, sans-serif;
+  --font-sans: var(--font-inter), "Inter", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", ui-monospace, monospace;
+
+  --text-display-xl: 96px;
+  --text-display-xl--line-height: 0.95;
+  --text-display-xl--letter-spacing: -0.045em;
+  --text-display-xl--font-weight: 800;
+  --text-display-l: 56px;
+  --text-display-l--line-height: 1;
+  --text-display-l--letter-spacing: -0.04em;
+  --text-display-l--font-weight: 800;
+  --text-heading-1: 36px;
+  --text-heading-1--line-height: 1.1;
+  --text-heading-1--letter-spacing: -0.03em;
+  --text-heading-1--font-weight: 800;
+  --text-heading-2: 24px;
+  --text-heading-2--line-height: 1.2;
+  --text-heading-2--letter-spacing: -0.02em;
+  --text-heading-2--font-weight: 700;
+  --text-nav: 20px;
+  --text-nav--line-height: 1.2;
+  --text-nav--letter-spacing: -0.01em;
+  --text-nav--font-weight: 700;
+  --text-lead: 24px;
+  --text-lead--line-height: 1.55;
+  --text-body: 16px;
+  --text-body--line-height: 1.6;
+  --text-small: 13px;
+  --text-small--line-height: 1.45;
+  --text-small--font-weight: 500;
+  --text-eyebrow: 14px;
+  --text-eyebrow--line-height: 1.3;
+  --text-eyebrow--letter-spacing: 0.18em;
+  --text-eyebrow--font-weight: 700;
+  --text-time: 12px;
+  --text-time--line-height: 1.3;
+  --text-time--font-weight: 500;
+
+  /* Tailwind's default --spacing (0.25rem = 4px) already matches space-1 … space-24 */
+
+  --radius-sm: 6px;
+  --radius-pill: 999px;
+
+  --shadow-hard-sm: 3px 3px 0 var(--oc-shadow);
+  --shadow-hard: 8px 8px 0 var(--oc-shadow);
+}
+
+@layer base {
+  body {
+    background-color: var(--oc-paper);
+    color: var(--oc-ink);
+    font-family: var(--font-sans);
   }
+}
+
+/* ---- Components ---- */
+@layer components {
+  /* Button */
+  .oc-btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    font: 700 18px/1.2 var(--font-display); letter-spacing: -0.01em;
+    padding: 12px 24px;
+    border: 2px solid var(--oc-hairline); border-radius: 0;
+    background-color: var(--oc-yellow); color: #111111;
+    box-shadow: 3px 3px 0 var(--oc-shadow);
+    cursor: pointer; text-decoration: none;
+    transition: transform .08s ease, box-shadow .08s ease;
+    &:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--oc-shadow); }
+    &:active { transform: translate(3px, 3px); box-shadow: none; }
+    &:focus-visible { outline: 3px solid var(--oc-focus); outline-offset: 3px; }
+    &:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+  }
+  .oc-btn--ink {
+    background-color: var(--oc-ink); color: var(--oc-on-ink);
+    border-radius: 999px; box-shadow: none;
+    font: 600 15px/1.2 var(--font-sans); padding: 12px 16px;
+    &:hover { transform: none; box-shadow: none; opacity: .88; }
+  }
+  .oc-btn--outline {
+    background-color: transparent; color: var(--oc-ink);
+    border-radius: 999px; box-shadow: none;
+    font: 600 15px/1.2 var(--font-sans); padding: 12px 16px;
+    &:hover { transform: none; box-shadow: none; background-color: var(--oc-yellow-soft); }
+  }
+
+  /* Chip */
+  .oc-chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    border: 2px solid var(--oc-hairline); border-radius: 999px;
+    padding: 4px 12px;
+    background-color: var(--oc-surface); color: var(--oc-ink);
+    font: 600 13px/1.3 var(--font-sans);
+  }
+  .oc-chip--eyebrow { font: 700 11px/1.3 var(--font-sans); letter-spacing: .14em; text-transform: uppercase; }
+  .oc-chip__dot { width: 8px; height: 8px; border-radius: 50%; background-color: var(--oc-blue-text); }
+  .oc-chip--now {
+    background-color: var(--oc-yellow); color: #111111; border-width: 0; padding: 3px 8px;
+    font: 800 11px/1.2 var(--font-sans); letter-spacing: .08em;
+  }
+
+  /* Announcement bar */
+  .oc-announce {
+    display: flex; align-items: center; gap: 12px; padding: 8px 24px;
+    background-color: var(--oc-yellow); color: #111111;
+    border-top: 2px solid #111111; border-bottom: 2px solid #111111;
+    font: 600 14px/1.4 var(--font-sans);
+    & a { color: #111111; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+  }
+  .oc-announce__icon {
+    flex: none; width: 22px; height: 22px; border-radius: 50%;
+    display: grid; place-items: center;
+    background-color: #111111; color: var(--oc-yellow);
+    font: 800 13px/1 var(--font-sans);
+  }
+  .oc-announce__close { margin-left: auto; background: none; border: 0; color: #111111; font: 700 18px/1 var(--font-sans); cursor: pointer; }
+
+  /* Lesson card */
+  .oc-lesson {
+    display: grid; grid-template-columns: auto 1fr auto; gap: 2px 12px; align-items: start;
+    border: 2px solid #111111; box-shadow: 3px 3px 0 var(--oc-shadow);
+    padding: 12px 16px; color: #ffffff; background-color: var(--oc-blue);
+  }
+  .oc-lesson--math { background-color: var(--oc-blue); }
+  .oc-lesson--science { background-color: var(--oc-green); }
+  .oc-lesson--english { background-color: var(--oc-red); }
+  .oc-lesson--art { background-color: var(--oc-violet); }
+  .oc-lesson__mark {
+    grid-row: span 3; width: 24px; height: 24px; border-radius: 50%;
+    background-color: #ffffff; display: grid; place-items: center;
+    &::after { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 3px solid #111111; box-sizing: border-box; }
+  }
+  .oc-lesson__title { font: 800 17px/1.2 var(--font-display); letter-spacing: -0.01em; }
+  .oc-lesson__time { font: 500 12px/1.4 var(--font-mono); text-align: right; }
+  .oc-lesson__meta { grid-column: 2 / 4; font: 600 13px/1.4 var(--font-sans); }
+  .oc-lesson__note { grid-column: 2 / 3; font: 500 13px/1.4 var(--font-sans); opacity: .92; }
+
+  /* Stat callout */
+  .oc-stat {
+    display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px;
+    background-color: var(--oc-surface); color: var(--oc-ink);
+    border: 2px solid var(--oc-hairline); box-shadow: 3px 3px 0 var(--oc-shadow);
+    font: 700 14px/1.3 var(--font-sans);
+  }
+  .oc-stat__mark { width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 12px solid var(--oc-green); }
+
+  /* Highlighter under a key phrase */
+  .oc-mark { background: linear-gradient(transparent 62%, var(--oc-yellow) 62%, var(--oc-yellow) 92%, transparent 92%); }
+}
+
+/* ---- Bridge: Owlcrest values for shadcn's semantic variables ----
+ *
+ * Without this, the components in src/components/ui keep their own palette and the
+ * page looks like two design systems stapled together. Values are Owlcrest's, so a
+ * shadcn Button is yellow with a black hairline and a hard shadow, not a soft
+ * blue pill.
+ */
+:root {
+  --background: var(--oc-paper);
+  --foreground: var(--oc-ink);
+  --card: var(--oc-surface);
+  --card-foreground: var(--oc-ink);
+  --popover: var(--oc-surface);
+  --popover-foreground: var(--oc-ink);
+  --primary: var(--oc-yellow);
+  --primary-foreground: #111111;
+  --secondary: var(--oc-yellow-soft);
+  --secondary-foreground: var(--oc-ink);
+  --muted: var(--oc-yellow-soft);
+  --muted-foreground: var(--oc-ink-muted);
+  --accent: var(--oc-yellow-soft);
+  --accent-foreground: var(--oc-ink);
+  --destructive: var(--oc-red);
+  --destructive-foreground: #ffffff;
+  --border: var(--oc-hairline);
+  --input: var(--oc-hairline);
+  --ring: var(--oc-focus);
+  --radius: 6px;
 }
 
 @theme inline {
@@ -77,26 +280,26 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
 
-  --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-
-  --font-sans:
-    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-@layer base {
-  * {
-    border-color: var(--border);
-  }
-
-  body {
-    background-color: var(--background);
-    color: var(--foreground);
-    font-family: var(--font-sans);
-    line-height: 1.55;
-    -webkit-font-smoothing: antialiased;
+/*
+ * The OS theme, for as long as there is no toggle. The same values as the `.dark`
+ * block above; `data-theme="light"` on <html> opts out.
+ */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --oc-paper: #15130f;
+    --oc-surface: #211e18;
+    --oc-ink: #f6f1e6;
+    --oc-ink-muted: #bdb6a8;
+    --oc-hairline: #f6f1e6;
+    --oc-on-ink: #111111;
+    --oc-yellow-soft: #3a3016;
+    --oc-blue-text: #8ea2ff;
+    --oc-focus: #fdc52f;
+    --oc-shadow: #fdc52f;
   }
 }

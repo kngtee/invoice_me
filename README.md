@@ -82,8 +82,12 @@ npm test           # vitest, no database or network needed
 | `/api/auth/sign-out` | Revokes at the auth service, then clears the cookie |
 | `/api/auth/session` | Who the current credential belongs to |
 | `/api/health` | Pool and app-role credentials work (`select 1`, no tenant table) |
+| `/dashboard` | The workspace: invoice list and the draft form |
+| `/api/me/workspace` | Which business this person works in (the tenant id every other call needs) |
 | `/api/tenants/{businessId}/customers` | session → membership → `withTenant()` → RLS |
 | `/api/tenants/{businessId}/members` | `GET` the member list, `POST` invite a colleague into the tenant (owner/admin only) |
+| `/api/tenants/{businessId}/invoices` | `GET` the list, `POST` a draft (owner/admin/accountant) |
+| `/api/tenants/{businessId}/invoices/{invoiceId}` | one invoice with its lines |
 | `/admin` | Platform console: tenant list, invite form, suspend/activate |
 | `/api/admin/businesses` | `GET` list + audit strip, `POST` create a tenant by invitation |
 | `/api/admin/businesses/{businessId}` | `PATCH` status; always writes `admin_access_log` |
@@ -205,6 +209,45 @@ consequence is squatting: an uninvited account holding an address you later invi
 makes the invitee's first visit fail on the password, so they sign in rather than
 sign up. An invitation to an address that already has an account is handled, not
 refused.
+
+## Invoices
+
+The first real feature, and the one the rest of the product hangs off.
+
+| Rule | Where it lives |
+|---|---|
+| Amounts are integer **kobo**, never floats | `src/invoices/totals.ts` (`bigint` columns, `numeric` only for quantity) |
+| `quantity × unitPrice` is rounded **once**, per line | `lineTotal()` — refuses `''`, `2,5`, negatives, > 3 decimals |
+| Tax applies to the **discounted** subtotal | `invoiceTotals()`, as a basis-point integer — no float reaches a total |
+| The invoice number never repeats | `UPDATE businesses SET next_invoice_no = … + 1 RETURNING`, inside the tenant transaction |
+| An invoice cannot be filed against another tenant's customer | composite FK `(customer_id, business_id)` → reported as a `400`, not a `500` |
+| The public page is unguessable | `public_token` = 24 random bytes, base64url, unique index |
+
+The number is the part worth reading twice. `SELECT max(number) + 1` hands the same
+number to two invoices created in the same second; incrementing the tenant's own
+counter with `RETURNING` makes the read and the write one statement, under RLS, so the
+second transaction waits rather than colliding.
+
+Every tenant route now starts with `guardTenantRoute` (`src/auth/tenant-guard.ts`), which
+answers the three questions they all ask — session (`401`), uuid (`400`), membership
+(`403`). The membership check runs under `withTenant`, so a non-member cannot tell "not
+mine" from "does not exist", and there is deliberately no `404` for an unknown tenant.
+
+## Look and feel
+
+The UI uses the **Owlcrest Style** preset (Tailwind v4), kept as published in
+`src/app/globals.css` — tokens, `@theme` utilities (`bg-yellow`, `text-ink`,
+`shadow-hard`), and the `.oc-*` components (`oc-btn`, `oc-chip`, `oc-stat`).
+
+Two things were added around it, both at the bottom of that file:
+
+- **A bridge** re-pointing shadcn's semantic variables at Owlcrest's tokens, so the
+  components in `src/components/ui` needed no edits and `bg-background` is Owlcrest paper.
+- **A `prefers-color-scheme` block**, because the preset's dark theme is class-driven and
+  this app has no toggle yet. `data-theme="light"` opts out.
+
+Fonts are Inter, Inter Tight and JetBrains Mono, self-hosted by `next/font` and wired into
+the preset's `--font-sans`, `--font-display` and `--font-mono`.
 
 ## Auth and sessions
 
@@ -546,6 +589,10 @@ Deliberate, and each has a defined next step:
   control surface today.
 - **No tenant members UI.** `POST /api/tenants/{businessId}/members` works, but nothing
   in the app calls it yet.
+- **No public invoice page and no payments.** `public_token` is minted on create, but
+  nothing serves `/i/{token}` and no Paystack call exists, so `amount_paid` stays zero.
+- **No invoice editing.** A draft is created and read; changing it, voiding it, and
+  marking it sent are the next slice.
 - **No tenant-scoped restore.** Backups are whole-database. Accepted trade-off of
   pooling (PRD §13).
 - **`businesses.logo_file_id` has no FK** — it would be circular with `files`.

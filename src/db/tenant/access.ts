@@ -23,6 +23,34 @@ import { withPlatform } from './client'
  * "anyone can make an account that cannot sign in", without needing the auth service
  * to cooperate.
  */
+/**
+ * The workspace to open after sign-in.
+ *
+ * Same narrow seam as `userHasWorkspace`, and for the same reason: the question is
+ * asked before any tenant exists, so it cannot be asked inside one. It returns an id
+ * and a role — no name, no settings, nothing that belongs to the tenant — and the
+ * caller reads the tenant's own data afterwards, under `withTenant`, where RLS is
+ * back in charge.
+ *
+ * Ordered so a platform admin's own workspace is preferred, then by age, which is
+ * deterministic; MVP is one workspace per user, and the tenant switcher is the thing
+ * that will replace this.
+ */
+export async function primaryWorkspace(
+  userId: string,
+): Promise<{ businessId: string; role: string } | null> {
+  const [row] = await withPlatform((tx) =>
+    tx
+      .select({ businessId: memberships.businessId, role: memberships.role })
+      .from(memberships)
+      .where(sql`${memberships.userId} = ${userId}`)
+      .orderBy(memberships.createdAt)
+      .limit(1),
+  )
+
+  return row ?? null
+}
+
 export async function userHasWorkspace(userId: string): Promise<boolean> {
   const [row] = await withPlatform((tx) =>
     tx

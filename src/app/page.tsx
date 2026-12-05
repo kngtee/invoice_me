@@ -9,7 +9,10 @@ export const dynamic = 'force-dynamic'
 const endpoints = [
   { path: '/api/health', note: 'app role, Database' },
   { path: '/api/auth/session', note: 'cookie or bearer → identity' },
+  { path: '/api/me/workspace', note: 'the business this person works in' },
   { path: '/api/tenants/{businessId}/customers', note: 'session → membership → RLS' },
+  { path: '/api/tenants/{businessId}/invoices', note: 'GET list, POST a draft' },
+  { path: '/api/tenants/{businessId}/invoices/{invoiceId}', note: 'one invoice, with its lines' },
 ]
 
 /**
