@@ -87,6 +87,12 @@ export const webhookEvents = pgTable(
     type: varchar('type', { length: 64 }).notNull(),
     businessId: uuid('business_id').references(() => businesses.id, { onDelete: 'set null' }),
     payload: jsonb('payload').notNull(),
+    /**
+     * The exact bytes Paystack signed. JSONB normalises key order and drops duplicate
+     * keys, so a parsed payload can never be re-verified — this column is what makes
+     * "was this event really from Paystack?" answerable after the request is gone.
+     */
+    rawBody: text('raw_body'),
     receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
     processedAt: timestamp('processed_at', { withTimezone: true }),
     error: text('error'),

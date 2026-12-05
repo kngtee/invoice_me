@@ -12,7 +12,9 @@ const endpoints = [
   { path: '/api/me/workspace', note: 'the business this person works in' },
   { path: '/api/tenants/{businessId}/customers', note: 'session → membership → RLS' },
   { path: '/api/tenants/{businessId}/invoices', note: 'GET list, POST a draft' },
-  { path: '/api/tenants/{businessId}/invoices/{invoiceId}', note: 'one invoice, with its lines' },
+  { path: '/api/tenants/{businessId}/invoices/{invoiceId}', note: 'one invoice, its lines and payments' },
+  { path: '/api/public/invoices/{token}/pay', note: 'start a Paystack checkout' },
+  { path: '/api/webhooks/paystack', note: 'signature → verify → settle' },
 ]
 
 /**

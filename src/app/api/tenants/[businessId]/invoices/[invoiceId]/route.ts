@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
 import { guardTenantRoute } from '@/auth/tenant-guard'
+import { listInvoicePayments } from '@/invoices/payments-view'
 import { getInvoice } from '@/invoices/service'
 
 /**
- * One invoice, with its lines.
+ * One invoice, with its lines and the payments taken against it.
  *
  * The invoice id comes from the URL and is never trusted on its own: the query runs
  * under `withTenant`, so another tenant's invoice is simply not there. The 404 is
@@ -27,5 +28,10 @@ export async function GET(
     return NextResponse.json({ error: 'No such invoice.' }, { status: 404 })
   }
 
-  return NextResponse.json({ invoice }, { headers: { 'cache-control': 'no-store' } })
+  const payments = await listInvoicePayments(guard.businessId, invoiceId)
+
+  return NextResponse.json(
+    { invoice, payments },
+    { headers: { 'cache-control': 'no-store' } },
+  )
 }

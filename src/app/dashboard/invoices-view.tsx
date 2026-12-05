@@ -43,6 +43,28 @@ interface Customer {
   email: string | null
 }
 
+/** The detail the expanded row shows. Mirrors `InvoiceDetail` on the server. */
+interface InvoiceDetail extends InvoiceRow {
+  subtotal: number
+  discount: number
+  tax: number
+  notes: string | null
+  terms: string | null
+  /** The only key to `/i/{token}`. Shown to the business, never to the customer. */
+  publicToken: string
+  items: Array<{ id: string; description: string; quantity: string; unitPrice: number; lineTotal: number }>
+}
+
+interface InvoicePayment {
+  id: string
+  amount: number
+  currency: string
+  method: string
+  status: string
+  providerReference: string | null
+  paidAt: string
+}
+
 interface DraftLine {
   description: string
   quantity: string
@@ -73,6 +95,12 @@ function previewTotal(lines: DraftLine[]): number | null {
 export default function InvoicesView() {
   const queryClient = useQueryClient()
 
+  /**
+   * Which invoice is expanded. Held as an id here and nowhere else: the detail query
+   * below is the only thing that reads it, and it is fetched only once, on demand.
+   */
+  const [openInvoiceId, setOpenInvoiceId] = useState<string | null>(null)
+
   const workspace = useQuery<{ workspace: Workspace | null }>({
     queryKey: ['workspace'],
     queryFn: () => apiGet('/api/me/workspace'),
@@ -90,6 +118,15 @@ export default function InvoicesView() {
     queryKey: ['customers', businessId],
     queryFn: () => apiGet(`/api/tenants/${businessId}/customers`),
     enabled: businessId !== null,
+  })
+
+  const detail = useQuery<{ invoice: InvoiceDetail; payments: InvoicePayment[] }>({
+    queryKey: ['invoice', businessId, openInvoiceId],
+    queryFn: () => apiGet(`/api/tenants/${businessId}/invoices/${openInvoiceId}`),
+    enabled: businessId !== null && openInvoiceId !== null,
+    // The expanded row is a receipt: once a payment lands it should say so, and the
+    // list it is sitting in has just been invalidated anyway.
+    staleTime: 0,
   })
 
   const [customerId, setCustomerId] = useState('')
@@ -310,12 +347,167 @@ export default function InvoicesView() {
                   <span className="font-mono text-small font-bold">
                     {formatKobo(invoice.total, invoice.currency)}
                   </span>
+                  <button
+                    type="button"
+                    className="oc-btn oc-btn--outline"
+                    aria-expanded={openInvoiceId === invoice.id}
+                    onClick={() =>
+                      setOpenInvoiceId((current) => (current === invoice.id ? null : invoice.id))
+                    }
+                  >
+                    {openInvoiceId === invoice.id ? 'Close' : 'Details'}
+                  </button>
                 </div>
+                {openInvoiceId === invoice.id ? (
+                  <div className="col-span-2">
+                    <InvoicePanel
+                      detail={detail.data?.invoice ?? null}
+                      payments={detail.data?.payments ?? []}
+                      isPending={detail.isPending}
+                      error={detail.error instanceof Error ? detail.error.message : null}
+                    />
+                  </div>
+                ) : null}
               </li>
             ))}
           </ul>
         ) : null}
       </section>
+    </div>
+  )
+}
+
+/**
+ * The expanded row: the share link, the lines, and the money that has arrived.
+ *
+ * The link is the whole reason this panel exists. It is the invoice's `publicToken`
+ * built into a URL on the current origin, so copying it in development shares a
+ * localhost link rather than a guessed production one.
+ */
+function InvoicePanel({
+  detail,
+  payments,
+  isPending,
+  error,
+}: {
+  detail: InvoiceDetail | null
+  payments: InvoicePayment[]
+  isPending: boolean
+  error: string | null
+}) {
+  const [copied, setCopied] = useState(false)
+
+  if (isPending) return <p className="text-small text-ink-muted">Loading…</p>
+  if (error) return <p className="text-small text-ink-muted">{error}</p>
+  if (!detail) return null
+
+  return (
+    <InvoicePanelBody
+      detail={detail}
+      payments={payments}
+      copied={copied}
+      setCopied={setCopied}
+    />
+  )
+}
+
+/**
+ * The body, split off the loading/error branches above so the link is computed in one
+ * place after `detail` is known to exist. Not a micro-optimisation: it keeps the hooks
+ * in the component that returns early, and the link in the one that cannot.
+ */
+function InvoicePanelBody({
+  detail,
+  payments,
+  copied,
+  setCopied,
+}: {
+  detail: InvoiceDetail
+  payments: InvoicePayment[]
+  copied: boolean
+  setCopied: (value: boolean) => void
+}) {
+  const link = `${window.location.origin}/i/${detail.publicToken}`
+  const outstanding = Math.max(detail.total - detail.amountPaid, 0)
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(link)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      // Clipboard access can be refused; the link is on screen either way.
+      setCopied(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-5 py-2">
+      <div className="flex flex-col gap-2">
+        <span className="text-eyebrow uppercase text-ink-muted">Payment link</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <code className="min-w-0 flex-1 truncate border-2 border-hairline bg-paper px-3 py-2 font-mono text-time">
+            {link}
+          </code>
+          <button type="button" className="oc-btn oc-btn--outline" onClick={copy}>
+            {copied ? 'Copied' : 'Copy link'}
+          </button>
+          <a href={link} target="_blank" rel="noreferrer" className="oc-btn oc-btn--outline">
+            Open
+          </a>
+        </div>
+        <span className="text-time text-ink-muted">
+          Anyone with this link can see the invoice and pay it. It does not expire.
+        </span>
+      </div>
+
+      <ul className="flex flex-col divide-y-2 divide-hairline border-2 border-hairline">
+        {detail.items.map((item) => (
+          <li key={item.id} className="flex items-center justify-between gap-3 px-3 py-2">
+            <span className="min-w-0 truncate text-small">
+              {item.description}
+              <span className="ml-2 font-mono text-time text-ink-muted">
+                {Number(item.quantity)} × {formatKobo(item.unitPrice, detail.currency)}
+              </span>
+            </span>
+            <span className="font-mono text-small font-bold">
+              {formatKobo(item.lineTotal, detail.currency)}
+            </span>
+          </li>
+        ))}
+      </ul>
+
+      <div className="flex flex-wrap items-center gap-4">
+        <span className="text-small text-ink-muted">
+          Paid {formatKobo(detail.amountPaid, detail.currency)} of{' '}
+          {formatKobo(detail.total, detail.currency)}
+        </span>
+        <span className="oc-stat">
+          <span className="oc-stat__mark" />
+          {formatKobo(outstanding, detail.currency)} outstanding
+        </span>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <span className="text-eyebrow uppercase text-ink-muted">Payments</span>
+        {payments.length === 0 ? (
+          <p className="text-small text-ink-muted">Nothing has been paid against this invoice.</p>
+        ) : (
+          <ul className="flex flex-col divide-y-2 divide-hairline border-2 border-hairline">
+            {payments.map((payment) => (
+              <li key={payment.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                <span className="font-mono text-time text-ink-muted">
+                  {new Date(payment.paidAt).toLocaleString()} · {payment.method}
+                  {payment.providerReference ? ` · ${payment.providerReference}` : ''}
+                </span>
+                <span className="font-mono text-small font-bold">
+                  {formatKobo(payment.amount, payment.currency)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   )
 }
