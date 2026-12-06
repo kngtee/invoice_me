@@ -789,7 +789,15 @@ function InvoicePanelBody({
           <button type="button" className="oc-btn oc-btn--outline" onClick={copy}>
             {copied ? 'Copied' : 'Copy link'}
           </button>
-          <a href={link} target="_blank" rel="noreferrer" className="oc-btn oc-btn--outline">
+          <a
+          href={`${link}/print`}
+          target="_blank"
+          rel="noreferrer"
+          className="oc-btn oc-btn--outline"
+        >
+          PDF
+        </a>
+        <a href={link} target="_blank" rel="noreferrer" className="oc-btn oc-btn--outline">
             Open
           </a>
         </div>

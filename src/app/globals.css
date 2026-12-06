@@ -303,3 +303,276 @@
     --oc-shadow: #fdc52f;
   }
 }
+
+/*
+ * The invoice sheet, as a document.
+ *
+ * Paper first. A4 with a 14mm margin the browser applies through @page, rows that
+ * refuse to split across a page break, and a totals block kept with the table it
+ * belongs to. Everything the app puts *around* a page — the site header, the shell's
+ * padding, the hard shadows, and above all the dark palette — is stripped in the
+ * `@media print` block rather than in the component, because the component should not
+ * have to know what the app's chrome looks like.
+ *
+ * The sheet sets its own ink colours instead of inheriting the theme tokens. A browser
+ * left in dark mode would otherwise print a black page, and no printer has ever
+ * benefited from that.
+ */
+
+@page {
+  size: A4;
+  margin: 14mm;
+}
+
+.invoice-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.invoice-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border: 2px solid var(--oc-hairline);
+  background-color: var(--oc-surface);
+  color: var(--oc-ink);
+  padding: 0.75rem 1rem;
+}
+
+.invoice-sheet {
+  /* Deliberately not the theme's: these are ink on paper, always. */
+  --sheet-ink: #17140f;
+  --sheet-muted: #5d564a;
+  --sheet-rule: #d8d2c4;
+
+  display: flex;
+  flex-direction: column;
+  gap: 8mm;
+  width: 100%;
+  max-width: 210mm;
+  margin-inline: auto;
+  padding: 14mm;
+  background-color: #ffffff;
+  color: var(--sheet-ink);
+  color-scheme: light;
+  box-shadow: 3px 3px 0 var(--oc-shadow);
+}
+
+.invoice-sheet[data-template='classic'] {
+  border-top: 6px solid var(--sheet-ink);
+}
+
+.invoice-stamp {
+  align-self: flex-start;
+  border: 2px solid #8a1c1c;
+  padding: 0.2rem 0.6rem;
+  color: #8a1c1c;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.invoice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.invoice-title {
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+}
+
+.invoice-kicker {
+  margin-top: 0.15rem;
+  color: var(--sheet-muted);
+  font-size: 0.72rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.invoice-meta {
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.8rem;
+}
+
+.invoice-meta > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.invoice-meta dt {
+  color: var(--sheet-muted);
+}
+
+.invoice-meta dd {
+  font-weight: 600;
+}
+
+.invoice-sheet h2 {
+  margin-bottom: 0.35rem;
+  color: var(--sheet-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.invoice-billto {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  break-inside: avoid;
+}
+
+.invoice-strong {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.invoice-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.invoice-table th {
+  border-bottom: 1px solid var(--sheet-rule);
+  padding: 0.4rem 0.5rem;
+  color: var(--sheet-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.invoice-table td {
+  border-bottom: 1px solid var(--sheet-rule);
+  padding: 0.5rem;
+  vertical-align: top;
+}
+
+.invoice-table tbody tr {
+  /* A line item split across two sheets is a line item nobody can read. */
+  break-inside: avoid;
+}
+
+.invoice-table .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.invoice-totals {
+  display: flex;
+  justify-content: flex-end;
+  break-inside: avoid;
+}
+
+.invoice-totals dl {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 62mm;
+  font-size: 0.85rem;
+}
+
+.invoice-totals dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 2rem;
+}
+
+.invoice-totals dt {
+  color: var(--sheet-muted);
+}
+
+.invoice-balance {
+  margin-top: 0.35rem;
+  border-top: 2px solid var(--sheet-ink);
+  padding-top: 0.35rem;
+  font-weight: 700;
+}
+
+.invoice-balance dt {
+  color: var(--sheet-ink);
+}
+
+.invoice-payments ul {
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.8rem;
+}
+
+.invoice-payments li {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 1rem;
+  break-inside: avoid;
+}
+
+.invoice-terms {
+  display: grid;
+  gap: 0.6rem;
+  color: var(--sheet-muted);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  break-inside: avoid;
+}
+
+.invoice-pay-line {
+  border-top: 1px solid var(--sheet-rule);
+  padding-top: 0.5rem;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+@media print {
+  /* The app's chrome: none of it belongs on a document. */
+  body {
+    background-color: #ffffff !important;
+  }
+
+  body > header {
+    display: none !important;
+  }
+
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+
+  .invoice-toolbar {
+    display: none !important;
+  }
+
+  .invoice-doc {
+    gap: 0;
+  }
+
+  .invoice-sheet {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    gap: 7mm;
+    box-shadow: none;
+  }
+
+  .invoice-sheet[data-template='classic'] {
+    border-top-width: 4px;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+}
