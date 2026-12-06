@@ -71,6 +71,30 @@ export interface CreatedInvoice {
   publicToken: string
 }
 
+/**
+ * The invoice header, from its priced lines.
+ *
+ * A function rather than a `try` around a `let` inside `createInvoice`: the totals are
+ * read again inside the transaction callback below, and TypeScript will not carry a
+ * "definitely assigned" `let` across a closure boundary. Returning a value from a
+ * helper makes `totals` a `const`, which the closure can see.
+ */
+function pricedTotals(
+  input: NewInvoiceInput,
+  lines: ReadonlyArray<{ lineTotal: number }>,
+): ReturnType<typeof invoiceTotals> {
+  try {
+    return invoiceTotals({
+      lineTotals: lines.map((line) => line.lineTotal),
+      discountKobo: input.discountKobo,
+      taxBasisPoints: input.taxBasisPoints,
+    })
+  } catch (error) {
+    if (error instanceof AmountError) throw new InvoiceError('invalid', error.message)
+    throw error
+  }
+}
+
 export async function createInvoice(
   businessId: string,
   userId: string,
@@ -106,17 +130,7 @@ export async function createInvoice(
     }
   })
 
-  let totals
-  try {
-    totals = invoiceTotals({
-      lineTotals: lines.map((line) => line.lineTotal),
-      discountKobo: input.discountKobo,
-      taxBasisPoints: input.taxBasisPoints,
-    })
-  } catch (error) {
-    if (error instanceof AmountError) throw new InvoiceError('invalid', error.message)
-    throw error
-  }
+  const totals = pricedTotals(input, lines)
 
   if (input.dueDate != null && !isDate(input.dueDate)) {
     throw new InvoiceError('invalid', 'Due date must be a real date (YYYY-MM-DD).')

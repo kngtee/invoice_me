@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { formatKobo, invoiceTotals, lineTotal } from '@/invoices/totals'
+import ExpensesPanel from './expenses-panel'
+import LedgerSummary from './ledger-summary'
 import { apiGet, apiPost } from '@/lib/api'
 
 /**
@@ -65,6 +67,24 @@ interface InvoicePayment {
   paidAt: string
 }
 
+/** What the income panel shows. Mirrors `IncomeSummary` in `src/income/service.ts`. */
+interface IncomeSummary {
+ thisMonth: string
+ currency: string
+ timezone: string
+ byCurrency: Array<{ currency: string; collected: number; outstanding: number }>
+ months: Array<{ month: string; currency: string; collected: number; payments: number }>
+ lines: Array<{
+ id: string
+ invoiceNumber: string
+ customerName: string
+ amount: number
+ currency: string
+ method: string
+ paidAt: string
+ }>
+}
+
 interface DraftLine {
   description: string
   quantity: string
@@ -123,7 +143,17 @@ export default function InvoicesView() {
     enabled: businessId !== null,
   })
 
-  const detail = useQuery<{ invoice: InvoiceDetail; payments: InvoicePayment[] }>({
+  // Income is its own query rather than a reduction over `invoices`, because it is
+ // answered from `payments`: money received is dated by when it arrived, not by when
+ // the invoice was raised. Invalidated by anything that records a payment.
+ const income = useQuery<{ income: IncomeSummary }>({
+ queryKey: ['income', businessId],
+ queryFn: () => apiGet(`/api/tenants/${businessId}/income`),
+ enabled: businessId !== null,
+ staleTime: 0,
+ })
+
+ const detail = useQuery<{ invoice: InvoiceDetail; payments: InvoicePayment[] }>({
     queryKey: ['invoice', businessId, openInvoiceId],
     queryFn: () => apiGet(`/api/tenants/${businessId}/invoices/${openInvoiceId}`),
     enabled: businessId !== null && openInvoiceId !== null,
@@ -207,6 +237,8 @@ export default function InvoicesView() {
           Invoices for this business. Amounts are stored in kobo and never as a float.
         </p>
       </header>
+
+    <LedgerSummary businessId={current.businessId} />
 
       {canWrite ? (
         <form
@@ -346,7 +378,94 @@ export default function InvoicesView() {
         </p>
       )}
 
-      <section className="flex flex-col gap-3">
+      <section className="flex flex-col gap-4">
+      <div className="flex flex-col gap-1">
+        <h2 className="font-display text-heading-2 font-bold">Income</h2>
+        <p className="max-w-prose text-small text-ink-muted">
+          Money actually received, dated by the month it arrived. An invoice is a promise
+          and only counts here once it is paid — an unpaid invoice is not income.
+        </p>
+      </div>
+
+      {income.isPending ? <p className="text-small text-ink-muted">Loading…</p> : null}
+      {income.isError ? (
+        <Alert variant="destructive">
+          <AlertTitle>Could not load income</AlertTitle>
+          <AlertDescription>{income.error.message}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {income.data ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          {income.data.income.byCurrency.map((row) => (
+            <div
+              key={row.currency}
+              className="flex flex-col gap-1 border-2 border-hairline bg-surface p-4 shadow-hard-sm"
+            >
+              <span className="text-eyebrow uppercase text-ink-muted">Collected</span>
+              <span className="font-mono text-heading-2 font-bold">
+                {formatKobo(row.collected, row.currency)}
+              </span>
+              <span className="text-time text-ink-muted">
+                {row.outstanding > 0
+                  ? `${formatKobo(row.outstanding, row.currency)} still owed`
+                  : 'Nothing outstanding'}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {income.data && income.data.income.months.length > 0 ? (
+        <ul className="flex flex-col divide-y-2 divide-hairline border-2 border-hairline bg-surface">
+          {income.data.income.months.map((month) => (
+            <li
+              key={`${month.month}-${month.currency}`}
+              className="grid grid-cols-[1fr_auto_auto] items-center gap-3 px-4 py-2"
+            >
+              <span className="font-mono text-small">{month.month}</span>
+              <span className="text-time text-ink-muted">
+                {month.payments} {month.payments === 1 ? 'payment' : 'payments'}
+              </span>
+              <span className="font-mono text-small font-bold">
+                {formatKobo(month.collected, month.currency)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {income.data && income.data.income.lines.length > 0 ? (
+        <details className="flex flex-col gap-2">
+          <summary className="text-eyebrow uppercase text-ink-muted">
+            Recent payments
+          </summary>
+          <ul className="flex flex-col divide-y-2 divide-hairline border-2 border-hairline bg-surface">
+            {income.data.income.lines.map((line) => (
+              <li
+                key={line.id}
+                className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-2"
+              >
+                <div className="flex min-w-0 flex-col">
+                  <span className="font-display text-small font-bold">{line.customerName}</span>
+                  <span className="font-mono text-time text-ink-muted">
+                    {line.invoiceNumber} · {line.method} ·{' '}
+                    {new Date(line.paidAt).toLocaleDateString()}
+                  </span>
+                </div>
+                <span className="font-mono text-small font-bold">
+                  {formatKobo(line.amount, line.currency)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </section>
+
+    <ExpensesPanel businessId={current.businessId} canRecord={canWrite} />
+
+    <section className="flex flex-col gap-3">
         <h2 className="font-display text-heading-2 font-bold">Invoices</h2>
 
         {invoices.isPending ? <p className="text-small text-ink-muted">Loading…</p> : null}
@@ -404,6 +523,8 @@ export default function InvoicesView() {
                           queryKey: ['invoice', businessId, invoice.id],
                         })
                         void queryClient.invalidateQueries({ queryKey: ['invoices', businessId] })
+            // A payment is income the moment it is recorded, so the panel moves with it.
+            void queryClient.invalidateQueries({ queryKey: ['income', businessId] })
                       }}
                     />
                   </div>

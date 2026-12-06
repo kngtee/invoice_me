@@ -46,6 +46,18 @@ export function canWriteInvoices(role: TenantRole): boolean {
 }
 
 /**
+ * Roles that may record an expense.
+ *
+ * The same three as invoices, but deliberately its own function rather than an alias:
+ * the day the two diverge — an accountant who may bill but not spend, or a member who
+ * may log a taxi fare but not raise an invoice — is a one-line change here instead of
+ * a hunt through every route that happens to call the other one.
+ */
+export function canRecordExpenses(role: TenantRole): boolean {
+  return WRITING_ROLES.has(role)
+}
+
+/**
  * The roles an invitation may grant through the members route.
  *
  * `owner` is absent: changing who owns a tenant is a transfer, not an invite, and

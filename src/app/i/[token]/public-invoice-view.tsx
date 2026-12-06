@@ -1,7 +1,7 @@
 'use client'
 
 import { useMutation } from '@tanstack/react-query'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import type { PublicInvoice } from '@/invoices/public'
 import { formatKobo } from '@/invoices/totals'
@@ -37,18 +37,17 @@ function isPayable(invoice: PublicInvoice): boolean {
   return invoice.total - invoice.amountPaid > 0
 }
 
-
 export default function PublicInvoiceView({ invoice, token, returnedReference }: Props) {
   const [email, setEmail] = useState('')
   const [needsEmail, setNeedsEmail] = useState(false)
 
   const pay = useMutation({
-    mutationFn: (emailOverride?: string) =>
+    mutationFn: () =>
       apiPost<{ authorizationUrl: string; reference: string }>(
         `/api/public/invoices/${token}/pay`,
         // Sending the token in the body as well as the path is redundant on purpose:
         // the service reads the body's copy, so the path is only routing.
-        { token, email: emailOverride ?? (email.trim() === '' ? null : email.trim()) },
+        { token, email: email.trim() === '' ? null : email.trim() },
       ),
     onSuccess: (response) => {
       window.location.assign(response.authorizationUrl)
@@ -62,9 +61,23 @@ export default function PublicInvoiceView({ invoice, token, returnedReference }:
   const payable = isPayable(invoice)
   const outstanding = Math.max(invoice.total - invoice.amountPaid, 0)
 
+  // When returning from Paystack with a reference, reload the page after a short delay
+  // to let the webhook settle. Paystack usually calls back within 2-3 seconds; we give
+  // it 5 seconds then reload once. If the invoice is still unpaid, the user can reload
+  // manually or wait for the cron reconciliation.
+  useEffect(() => {
+    if (!returnedReference || !payable) return
+
+    const timeout = setTimeout(() => {
+      window.location.reload()
+    }, 5000)
+
+    return () => clearTimeout(timeout)
+  }, [returnedReference, payable])
+
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    pay.mutate(undefined)
+    pay.mutate()
   }
 
   return (
@@ -85,8 +98,8 @@ export default function PublicInvoiceView({ invoice, token, returnedReference }:
           <AlertTitle>Confirming your payment</AlertTitle>
           <AlertDescription>
             We are waiting for Paystack to confirm reference{' '}
-            <span className="font-mono">{returnedReference}</span>. If the total below does not
-            update, this page will once the confirmation arrives — you do not need to pay again.
+            <span className="font-mono">{returnedReference}</span>. This page will refresh automatically
+            in a few seconds — you do not need to pay again.
           </AlertDescription>
         </Alert>
       ) : null}
@@ -133,7 +146,7 @@ export default function PublicInvoiceView({ invoice, token, returnedReference }:
           {invoice.tax > 0 ? (
             <div className="flex items-center justify-between">
               <dt className="text-small text-ink-muted">VAT</dt>
-              <dd className="font-mono text-small">{formatKobo(invoice.tax, invoice.currency)}</dd>
+              <dd className="font-mono text-small">−{formatKobo(invoice.tax, invoice.currency)}</dd>
             </div>
           ) : null}
           {invoice.amountPaid > 0 ? (
